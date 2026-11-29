@@ -635,7 +635,10 @@ impl MainWindow {
             return;
         }
         let last = app_config::get_str("last_filepath").unwrap_or_default();
-        if is_file(&last) && self.current_filepath.is_empty() {
+        // um arquivo vindo da linha de comando ("Abrir com") carrega de forma assíncrona: o último arquivo
+        // não pode passar na frente dele
+        let has_initial = crate::app_core::single_instance::INITIAL_FILE.get().is_some();
+        if is_file(&last) && self.current_filepath.is_empty() && !has_initial {
             let s = app_config::get("last_audio_stream").as_i64();
             self.dropzone.load_file(&last, s);
         }

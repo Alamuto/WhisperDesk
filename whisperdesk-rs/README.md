@@ -15,6 +15,8 @@ Seu áudio nunca sai do computador.
 ![Versão 2.2.0](https://img.shields.io/badge/vers%C3%A3o-2.2.0-7C5CFF)
 ![Licença MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-informational)
 
+**[⬇ Baixar para Windows (instalador ou portátil)](../../releases/latest)**
+
 <br>
 
 <img src="docs/screenshot.png" width="900" alt="WhisperDesk mostrando uma transcrição com player de forma de onda e o histórico aberto, no tema escuro">
@@ -35,6 +37,7 @@ Seu áudio nunca sai do computador.
 - [O que é](#o-que-é)
 - [Recursos](#recursos)
 - [Diferenças em relação à versão Python](#diferenças-em-relação-à-versão-python)
+- [Instalação](#instalação)
 - [Compilar](#compilar)
 - [Modelos](#modelos)
 - [Onde ficam os dados](#onde-ficam-os-dados)
@@ -75,11 +78,23 @@ precisa de Python, Qt nem FFmpeg instalados.
   do build (veja [Compilar](#compilar)).
 - **Testado no Windows 10/11 x64.** O código tem os caminhos de Linux e macOS, mas ainda não foi compilado nem
   testado nesses sistemas.
-- **Ainda não há instalador**, e os modos de linha de comando `--selftest` / `--selftest-transcribe` do original
-  não foram portados.
+- **Instala ao lado da versão Python**: pasta, entrada em "Programas" e "Abrir com" próprios (aparece como
+  "WhisperDesk (Rust)"). Os modos de linha de comando `--selftest` / `--selftest-transcribe` do original não foram
+  portados.
 - **gpui com patch.** O `vendor/gpui` é o gpui 0.2.2 com uma correção para um pânico no truncamento de texto.
 - **Árabe** é moldado (formas de apresentação) e reordenado pelo algoritmo bidi do Unicode antes de chegar ao
   gpui, que no Windows desenha todo texto da esquerda para a direita.
+
+## Instalação
+
+Baixe em [Releases](../../releases/latest) (Windows 10/11 x64):
+
+- **`WhisperDesk-rs-<versão>-setup-x64.exe`** — instalador por usuário, sem pedir administrador; opcionalmente
+  adiciona o WhisperDesk ao "Abrir com" de arquivos de áudio e vídeo.
+- **`WhisperDesk-rs-<versão>-portable-x64.zip`** — a mesma pasta, para descompactar e rodar.
+
+Os dois são completos: trazem o ONNX Runtime, o Silero VAD e o runtime do Visual C++, então não é preciso instalar
+mais nada. Só o modelo Whisper escolhido é baixado, uma vez, no primeiro uso.
 
 ## Compilar
 
@@ -112,6 +127,17 @@ Com GPU NVIDIA (exige o CUDA Toolkit e o cuDNN instalados):
 ```powershell
 cargo build --release --features cuda
 ```
+
+### Pacote de distribuição
+
+Com o [Inno Setup 6](https://jrsoftware.org/isinfo.php) instalado (`winget install JRSoftware.InnoSetup`):
+
+```powershell
+. .\dev.ps1
+.\package.ps1
+```
+
+Gera em `dist\` a pasta do app, o `.zip` portátil e o instalador.
 
 ### Testes
 
