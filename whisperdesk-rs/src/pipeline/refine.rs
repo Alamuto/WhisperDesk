@@ -16,13 +16,15 @@ use unicode_normalization::UnicodeNormalization;
 
 use super::journal::Journal;
 use super::planner::read_wav;
-use super::types::{DecodedSegment, Segment, Word};
+use super::types::{DecodedWord, Segment, Word};
+use super::whisper::WindowDecode;
 
 pub const SR: i64 = 16_000;
 pub const LOW_WORD: f64 = 0.50;
 const SUSPECT_SEG_LOGPROB: f64 = -1.0;
 const PAD_MS: i64 = 1500;
 const OWN_SLACK_MS: i64 = 200;
+const MAX_WINDOW_MS: i64 = 30_000;
 const PROMPT_CHARS: usize = 240;
 const MAX_HOTWORDS: usize = 24;
 const MAX_SUSPECTS: usize = 600;
@@ -187,16 +189,14 @@ fn py_round_ms(sec: f64) -> i64 {
 }
 
 /// Palavras do candidato cujo ponto médio cai dentro do trecho original (tempo global).
-pub fn owned_words(raw: &[DecodedSegment], window_start_ms: i64, seg_start_ms: i64, seg_end_ms: i64) -> Vec<Word> {
+pub fn owned_words(words: &[DecodedWord], window_start_ms: i64, seg_start_ms: i64, seg_end_ms: i64) -> Vec<Word> {
     let mut out = Vec::new();
-    for s in raw {
-        for w in &s.words {
-            let a = window_start_ms + py_round_ms(w.start);
-            let b = a.max(window_start_ms + py_round_ms(w.end));
-            let mid = (a + b).div_euclid(2);
-            if seg_start_ms - OWN_SLACK_MS <= mid && mid <= seg_end_ms + OWN_SLACK_MS {
-                out.push(Word(a, b, w.word.clone(), w.probability));
-            }
+    for w in words {
+        let a = window_start_ms + py_round_ms(w.start);
+        let b = a.max(window_start_ms + py_round_ms(w.end));
+        let mid = (a + b).div_euclid(2);
+        if seg_start_ms - OWN_SLACK_MS <= mid && mid <= seg_end_ms + OWN_SLACK_MS {
+            out.push(Word(a, b, w.word.clone(), w.probability));
         }
     }
     out
@@ -347,59 +347,229 @@ pub fn refine_job(
     j: &Journal,
     job_id: &str,
     wav_path: &Path,
-    mut decode: impl FnMut(&[f32], Option<&str>, Option<&str>) -> Result<Vec<DecodedSegment>>,
-    mut on_progress: impl FnMut(f64),
+    backend: &mut dyn RefineBackend,
+    on_progress: impl FnMut(f64),
     cancel: &AtomicBool,
 ) -> Result<usize> {
     let segs = j.segments_with_words(job_id)?;
     let resolved = j.resolved_suggestion_keys(job_id)?;
-    let suspects: Vec<usize> = find_suspects(&segs).into_iter().filter(|i| !resolved.contains(&segs[*i].key)).collect();
     j.clear_pending_suggestions(job_id)?;
-    let hot = glossary(&segs, MAX_HOTWORDS);
+    let found = refine_segments(&segs, |k| resolved.contains(k), wav_path, backend, on_progress, cancel)?;
+    j.add_suggestions(job_id, &found)?;
+    j.update_fields(job_id, &[("refined", 1i64.into())])?;
+    Ok(found.len())
+}
+
+pub type Found = (super::types::SegKey, String, Vec<Word>, f64, f64);
+
+/// Backend da revisão em lote: o `Engine` no worker, um falso nos testes.
+pub trait RefineBackend {
+    /// Quantas janelas cabem num lote agora (pode cair depois de um OOM).
+    fn batch_size(&self) -> usize;
+    /// Passa as janelas pelo encoder; a saída fica guardada para os `decode` seguintes.
+    fn encode(&mut self, audios: &[&[f32]]) -> Result<()>;
+    /// Uma decodificação por janela do último `encode`, cada uma com o seu `(contexto, hotwords)`.
+    fn decode(&mut self, prompts: &[(Option<&str>, Option<&str>)]) -> Result<Vec<WindowDecode>>;
+    /// Erro recuperável (falta de memória, falha da GPU)? true ⇒ o lote é refeito, talvez menor.
+    fn recover(&mut self, e: &anyhow::Error) -> bool;
+}
+
+type Attempt = (Option<String>, Option<String>);
+
+/// Suspeitos vizinhos que cabem numa mesma janela do encoder (≤ 30 s). O encoder custa o mesmo para
+/// 8 s ou 30 s de áudio (a entrada é sempre completada até 30 s), então agrupar é o que barateia.
+struct Item {
+    /// índices em `segs`, em ordem de tempo
+    segs: Vec<usize>,
+    a_ms: i64,
+    b_ms: i64,
+    /// contexto do primeiro trecho: o prompt da decodificação; os demais têm o próprio áudio anterior
+    /// dentro da janela
+    prompt: Option<String>,
+    /// contexto de cada trecho, para o filtro de eco do `choose`
+    own_prompts: Vec<Option<String>>,
+    attempts: Vec<Attempt>,
+    /// candidatos por trecho
+    candidates: Vec<Vec<Vec<Word>>>,
+    done: Vec<bool>,
+}
+
+impl Item {
+    fn finished(&self) -> bool {
+        self.done.iter().all(|&d| d)
+    }
+    fn reset(&mut self) {
+        self.candidates.iter_mut().for_each(|c| c.clear());
+        self.done.iter_mut().for_each(|d| *d = false);
+    }
+}
+
+/// Janela de decodificação do trecho: folga de PAD_MS dos dois lados, no máximo 30 s (o encoder do
+/// Whisper não enxerga além disso).
+pub fn window_ms(s: &Segment, total_ms: i64) -> (i64, i64) {
+    let len = (s.end_ms - s.start_ms).max(0);
+    if len >= MAX_WINDOW_MS {
+        let a = s.start_ms.max(0);
+        return (a, (a + MAX_WINDOW_MS).min(total_ms));
+    }
+    let pad = PAD_MS.min((MAX_WINDOW_MS - len) / 2);
+    ((s.start_ms - pad).max(0), (s.end_ms + pad).min(total_ms))
+}
+
+/// Candidato de uma decodificação: vazio se o modelo diz que não há fala ou se entrou em laço.
+fn candidate(d: &WindowDecode, a_ms: i64, s: &Segment) -> Vec<Word> {
+    if d.no_speech_prob > 0.6 && d.avg_logprob < -1.0 {
+        return Vec::new();
+    }
+    if d.compression_ratio > 2.4 {
+        return Vec::new();
+    }
+    owned_words(&d.words, a_ms, s.start_ms, s.end_ms)
+}
+
+/// Gera as sugestões. Os trechos duvidosos são decodificados em lotes: cada lote passa uma vez pelo
+/// encoder e cada rodada de prompts (contexto + glossário, só contexto, só glossário) é uma única
+/// decodificação em lote sobre essa mesma saída. Um trecho sai das rodadas assim que é confirmado
+/// (o modelo repete o original) ou tem um candidato claramente melhor.
+pub fn refine_segments(
+    segs: &[Segment],
+    is_resolved: impl Fn(&super::types::SegKey) -> bool,
+    wav_path: &Path,
+    backend: &mut dyn RefineBackend,
+    mut on_progress: impl FnMut(f64),
+    cancel: &AtomicBool,
+) -> Result<Vec<Found>> {
+    let suspects: Vec<usize> = find_suspects(segs).into_iter().filter(|i| !is_resolved(&segs[*i].key)).collect();
+    let hot = glossary(segs, MAX_HOTWORDS);
     let total_ms = {
         let r = hound::WavReader::open(wav_path)?;
         r.duration() as i64 * 1000 / r.spec().sample_rate as i64
     };
-    let mut found = Vec::new();
-    for (n, &i) in suspects.iter().enumerate() {
+    let mut groups: Vec<(Vec<usize>, i64, i64)> = Vec::new();
+    for &i in &suspects {
+        let (a_ms, b_ms) = window_ms(&segs[i], total_ms);
+        if (b_ms - a_ms) * SR / 1000 < SR / 4 {
+            continue;
+        }
+        match groups.last_mut() {
+            Some(g) if b_ms.max(g.2) - g.1 <= MAX_WINDOW_MS && a_ms >= g.1 => {
+                g.0.push(i);
+                g.2 = g.2.max(b_ms);
+            }
+            _ => groups.push((vec![i], a_ms, b_ms)),
+        }
+    }
+    let mut items: Vec<Item> = Vec::new();
+    for (members, a_ms, b_ms) in groups {
+        let prompt = context_prompt(segs, members[0], PROMPT_CHARS);
+        let mut attempts: Vec<Attempt> = Vec::new();
+        for a in [(prompt.clone(), hot.clone()), (prompt.clone(), None), (None, hot.clone())] {
+            if (a.0.is_some() || a.1.is_some()) && !attempts.contains(&a) {
+                attempts.push(a);
+            }
+        }
+        if attempts.is_empty() {
+            continue;
+        }
+        let n = members.len();
+        let own_prompts = members.iter().map(|&i| context_prompt(segs, i, PROMPT_CHARS)).collect();
+        items.push(Item { segs: members, a_ms, b_ms, prompt, own_prompts, attempts, candidates: vec![Vec::new(); n], done: vec![false; n] });
+    }
+    // Lotes uniformes: o CTranslate2 exige prompts do mesmo formato no lote. Com contexto primeiro, do
+    // mais longo ao mais curto (o lote é igualado pelo mais curto, então vizinhos parecidos perdem pouco).
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    order.sort_by_key(|&k| {
+        let p = &items[k].prompt;
+        (p.is_none(), std::cmp::Reverse(p.as_ref().map(|p| p.chars().count()).unwrap_or(0)))
+    });
+    let total = order.len();
+    let mut pos = 0;
+    while pos < total {
         if cancel.load(Ordering::Relaxed) {
             bail!(super::CANCELLED);
         }
-        let s = &segs[i];
-        let a_ms = (s.start_ms - PAD_MS).max(0);
-        let b_ms = (s.end_ms + PAD_MS).min(total_ms);
-        let audio = read_wav(wav_path, a_ms * SR / 1000, b_ms * SR / 1000)?;
-        if (audio.len() as i64) < SR / 4 {
-            continue;
+        let shape = items[order[pos]].prompt.is_some();
+        let mut end = (pos + backend.batch_size().max(1)).min(total);
+        if let Some(k) = (pos..end).find(|&k| items[order[k]].prompt.is_some() != shape) {
+            end = k;
         }
-        let prompt = context_prompt(&segs, i, PROMPT_CHARS);
-        let mut candidates: Vec<Vec<Word>> = Vec::new();
-        let mut tried: Vec<(Option<String>, Option<String>)> = Vec::new();
-        let orig_norm = norm_text(&words_text(&s.words));
-        let attempts = [(prompt.clone(), hot.clone()), (prompt.clone(), None), (None, hot.clone())];
-        for (p, h) in attempts {
-            if tried.contains(&(p.clone(), h.clone())) || (p.is_none() && h.is_none()) {
+        let batch: Vec<usize> = order[pos..end].to_vec();
+        match refine_batch(&mut items, &batch, segs, wav_path, backend, cancel) {
+            Ok(()) => {
+                pos = end;
+                on_progress(pos as f64 / total as f64);
+            }
+            Err(e) if !e.to_string().contains(super::CANCELLED) && backend.recover(&e) => {
+                for &k in &batch {
+                    items[k].reset();
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    let mut found = Vec::new();
+    for it in &items {
+        for (n, &si) in it.segs.iter().enumerate() {
+            let s = &segs[si];
+            if let Some(best) = choose(&s.words, &it.candidates[n], it.own_prompts[n].as_deref()) {
+                let text = words_text(&best).trim().to_string();
+                found.push((s.key, text, best.clone(), mean_prob(&s.words), mean_prob(&best)));
+            }
+        }
+    }
+    found.sort_by_key(|f| f.0);
+    Ok(found)
+}
+
+fn refine_batch(
+    items: &mut [Item],
+    batch: &[usize],
+    segs: &[Segment],
+    wav_path: &Path,
+    backend: &mut dyn RefineBackend,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    let audios: Vec<Vec<f32>> = batch
+        .iter()
+        .map(|&k| read_wav(wav_path, items[k].a_ms * SR / 1000, items[k].b_ms * SR / 1000))
+        .collect::<Result<_>>()?;
+    let refs: Vec<&[f32]> = audios.iter().map(|a| a.as_slice()).collect();
+    backend.encode(&refs)?;
+    let rounds = batch.iter().map(|&k| items[k].attempts.len()).max().unwrap_or(0);
+    for r in 0..rounds {
+        let active: Vec<bool> = batch.iter().map(|&k| !items[k].finished() && r < items[k].attempts.len()).collect();
+        let Some(first) = active.iter().position(|&a| a) else { break };
+        if cancel.load(Ordering::Relaxed) {
+            bail!(super::CANCELLED);
+        }
+        // quem já terminou decodifica o prompt de um vizinho ativo (mesmo formato) e é ignorado:
+        // na GPU o lote anda junto, então isso custa quase nada
+        let filler = items[batch[first]].attempts[r].clone();
+        let prompts: Vec<Attempt> =
+            batch.iter().zip(&active).map(|(&k, &a)| if a { items[k].attempts[r].clone() } else { filler.clone() }).collect();
+        let prefs: Vec<(Option<&str>, Option<&str>)> = prompts.iter().map(|(p, h)| (p.as_deref(), h.as_deref())).collect();
+        let out = backend.decode(&prefs)?;
+        for (n, &k) in batch.iter().enumerate() {
+            if !active[n] {
                 continue;
             }
-            tried.push((p.clone(), h.clone()));
-            let raw = decode(&audio, p.as_deref(), h.as_deref())?;
-            let cand = owned_words(&raw, a_ms, s.start_ms, s.end_ms);
-            let confirmed = candidates.is_empty() && norm_text(&words_text(&cand)) == orig_norm;
-            let clear = choose(&s.words, std::slice::from_ref(&cand), prompt.as_deref()).is_some() && mean_prob(&cand) >= 0.85;
-            candidates.push(cand);
-            if confirmed || clear {
-                break;
+            let it = &mut items[k];
+            for (m, &si) in it.segs.iter().enumerate() {
+                if it.done[m] {
+                    continue;
+                }
+                let s = &segs[si];
+                let cand = candidate(&out[n], it.a_ms, s);
+                let confirmed = it.candidates[m].is_empty() && norm_text(&words_text(&cand)) == norm_text(&words_text(&s.words));
+                let clear = mean_prob(&cand) >= 0.85 && choose(&s.words, std::slice::from_ref(&cand), it.own_prompts[m].as_deref()).is_some();
+                it.candidates[m].push(cand);
+                if confirmed || clear {
+                    it.done[m] = true;
+                }
             }
         }
-        if let Some(best) = choose(&s.words, &candidates, prompt.as_deref()) {
-            let text = words_text(&best).trim().to_string();
-            found.push((s.key, text, best.clone(), mean_prob(&s.words), mean_prob(&best)));
-        }
-        on_progress((n + 1) as f64 / suspects.len().max(1) as f64);
     }
-    j.add_suggestions(job_id, &found)?;
-    j.update_fields(job_id, &[("refined", 1i64.into())])?;
-    Ok(found.len())
+    Ok(())
 }
 
 #[cfg(test)]
@@ -410,5 +580,189 @@ mod tests {
     fn changed_tokens_marks_replacements() {
         assert_eq!(changed_tokens("o gato preto", "o rato preto"), vec![1]);
         assert_eq!(changed_tokens("a b", "a b c"), vec![2]);
+    }
+
+    // ---------- refine_segments com um backend falso ----------
+    // O WAV de teste guarda o tempo em cada amostra (tique de 100 ms), então o falso sabe onde cada
+    // janela começa e devolve as palavras "verdadeiras" que caem nela.
+
+    fn word(t: i64, text: &str, p: f64) -> Word {
+        Word(t, t + 900, format!(" {text}"), p)
+    }
+
+    /// 6 frases contíguas de 5 s (0–30 s) e uma isolada em 100 s; `low` = trechos com palavra fraca.
+    fn fixture(low: &[usize]) -> Vec<Segment> {
+        let mut starts: Vec<i64> = (0..6).map(|i| i * 5000).collect();
+        starts.push(100_000);
+        starts
+            .iter()
+            .enumerate()
+            .map(|(i, &t0)| {
+                let p = if low.contains(&i) { 0.3 } else { 0.95 };
+                let words = vec![
+                    word(t0, "fala", 0.95),
+                    word(t0 + 1000, "de", 0.95),
+                    word(t0 + 2000, "Lisboa", 0.95),
+                    word(t0 + 3000, if i == 2 { "rato" } else { "tudo" }, p),
+                    word(t0 + 4000, "bem.", 0.95),
+                ];
+                Segment {
+                    start_ms: t0,
+                    end_ms: t0 + 4900,
+                    text: words.iter().map(|w| w.2.as_str()).collect(),
+                    words,
+                    key: (0, i as i64),
+                    ..Default::default()
+                }
+            })
+            .collect()
+    }
+
+    fn tick_wav(secs: i64) -> std::path::PathBuf {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let p = std::env::temp_dir().join(format!("wd-refine-{}-{}.wav", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+        let spec = hound::WavSpec { channels: 1, sample_rate: 16_000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+        let mut w = hound::WavWriter::create(&p, spec).unwrap();
+        for i in 0..secs * SR {
+            w.write_sample((i / 1600) as i16).unwrap();
+        }
+        w.finalize().unwrap();
+        p
+    }
+
+    struct Fake {
+        truth: Vec<Word>,
+        cap: usize,
+        windows: Vec<(i64, i64)>,
+        encodes: usize,
+        decodes: Vec<Vec<(bool, bool)>>,
+        fail_once: bool,
+    }
+
+    impl Fake {
+        fn new(segs: &[Segment], cap: usize) -> Self {
+            // a "verdade": igual ao original, menos o "rato" do trecho 2, que vira "gato" confiante
+            let truth = segs
+                .iter()
+                .flat_map(|s| {
+                    s.words.iter().map(|w| {
+                        if w.2 == " rato" {
+                            Word(w.0, w.1, " gato".into(), 0.97)
+                        } else {
+                            Word(w.0, w.1, w.2.clone(), 0.95)
+                        }
+                    })
+                })
+                .collect();
+            Self { truth, cap, windows: Vec::new(), encodes: 0, decodes: Vec::new(), fail_once: false }
+        }
+    }
+
+    impl RefineBackend for Fake {
+        fn batch_size(&self) -> usize {
+            self.cap
+        }
+        fn encode(&mut self, audios: &[&[f32]]) -> Result<()> {
+            self.encodes += 1;
+            self.windows = audios.iter().map(|a| ((a[0] * 32768.0).round() as i64 * 100, a.len() as i64 * 1000 / SR)).collect();
+            Ok(())
+        }
+        fn decode(&mut self, prompts: &[(Option<&str>, Option<&str>)]) -> Result<Vec<WindowDecode>> {
+            assert_eq!(prompts.len(), self.windows.len());
+            if self.fail_once {
+                self.fail_once = false;
+                bail!("CUDA failed with error out of memory");
+            }
+            self.decodes.push(prompts.iter().map(|(p, h)| (p.is_some(), h.is_some())).collect());
+            Ok(self
+                .windows
+                .iter()
+                .map(|&(a, len)| WindowDecode {
+                    words: self
+                        .truth
+                        .iter()
+                        .filter(|w| w.0 >= a && w.1 <= a + len)
+                        .map(|w| DecodedWord {
+                            start: (w.0 - a) as f64 / 1000.0,
+                            end: (w.1 - a) as f64 / 1000.0,
+                            word: w.2.clone(),
+                            probability: w.3,
+                        })
+                        .collect(),
+                    avg_logprob: -0.2,
+                    no_speech_prob: 0.0,
+                    compression_ratio: 1.2,
+                })
+                .collect())
+        }
+        fn recover(&mut self, e: &anyhow::Error) -> bool {
+            if e.to_string().contains("out of memory") && self.cap > 1 {
+                self.cap = 1;
+                return true;
+            }
+            false
+        }
+    }
+
+    fn run(segs: &[Segment], fake: &mut Fake) -> Vec<Found> {
+        let wav = tick_wav(110);
+        let out = refine_segments(segs, |_| false, &wav, fake, |_| {}, &AtomicBool::new(false)).unwrap();
+        let _ = std::fs::remove_file(&wav);
+        out
+    }
+
+    #[test]
+    fn neighbours_share_one_window_and_stop_early() {
+        let segs = fixture(&[1, 2, 6]);
+        let mut fake = Fake::new(&segs, 10);
+        let found = run(&segs, &mut fake);
+        // 1 e 2 numa só janela (3,5–16,4 s), 6 sozinho: um encode com 2 janelas
+        assert_eq!(fake.encodes, 1);
+        assert_eq!(fake.windows.len(), 2);
+        let mut starts: Vec<i64> = fake.windows.iter().map(|w| w.0).collect();
+        starts.sort();
+        assert_eq!(starts, vec![3500, 98_500]);
+        // todos resolvidos na 1ª rodada (1 e 6 confirmados, 2 com candidato claro)
+        assert_eq!(fake.decodes.len(), 1);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].0, (0, 2));
+        assert_eq!(found[0].1, "fala de Lisboa gato bem.");
+        // as palavras sugeridas estão no tempo global, não no da janela
+        assert_eq!(found[0].2[3].0, 13_000);
+    }
+
+    #[test]
+    fn batches_never_mix_prompt_shapes() {
+        // o trecho 0 não tem contexto: o grupo [0,1,2] decodifica sem contexto, o 6 com
+        let segs = fixture(&[0, 1, 2, 6]);
+        let mut fake = Fake::new(&segs, 10);
+        let found = run(&segs, &mut fake);
+        assert_eq!(fake.encodes, 2);
+        for d in &fake.decodes {
+            assert!(d.iter().all(|x| x.0 == d[0].0), "lote misturou formatos: {d:?}");
+        }
+        assert_eq!(found.iter().map(|f| f.0).collect::<Vec<_>>(), vec![(0, 2)]);
+    }
+
+    #[test]
+    fn out_of_memory_retries_with_smaller_batches() {
+        let segs = fixture(&[1, 2, 6]);
+        let mut fake = Fake::new(&segs, 10);
+        fake.fail_once = true;
+        let found = run(&segs, &mut fake);
+        // 1 encode perdido + 2 lotes de 1 janela
+        assert_eq!(fake.encodes, 3);
+        assert_eq!(fake.cap, 1);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].1, "fala de Lisboa gato bem.");
+    }
+
+    #[test]
+    fn window_never_exceeds_encoder_span() {
+        let s = Segment { start_ms: 10_000, end_ms: 38_000, ..Default::default() };
+        let (a, b) = window_ms(&s, 60_000);
+        assert!(b - a <= MAX_WINDOW_MS && a <= 10_000 && b >= 38_000);
+        let s = Segment { start_ms: 5_000, end_ms: 50_000, ..Default::default() };
+        assert_eq!(window_ms(&s, 60_000), (5_000, 35_000));
     }
 }

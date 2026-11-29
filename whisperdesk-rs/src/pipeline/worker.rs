@@ -323,30 +323,6 @@ impl Engine {
         }
     }
 
-    /// Decodificação cuidadosa de uma janela curta (revisão contextual): beam maior, sem VAD.
-    pub fn refine_decode(&mut self, audio: &[f32], language: Option<&str>, task: &str, prompt: Option<&str>, hotwords: Option<&str>) -> Result<Vec<DecodedSegment>> {
-        self.ensure_loaded()?;
-        let beam = self.step().beam;
-        let o = TranscribeOptions {
-            language: language.map(String::from),
-            task: task.to_string(),
-            beam_size: if beam >= 5 { 8 } else { beam },
-            best_of: 5,
-            word_timestamps: true,
-            temperatures: vec![0.0, 0.2, 0.4],
-            compression_ratio_threshold: Some(2.4),
-            log_prob_threshold: Some(-1.0),
-            no_speech_threshold: Some(0.6),
-            initial_prompt: prompt.map(String::from),
-            hotwords: hotwords.map(String::from),
-            condition_on_previous_text: false,
-            vad: None,
-            ..Default::default()
-        };
-        let (segs, _) = self.model.as_ref().unwrap().transcribe_sequential(audio, &o, &mut |_| Ok(()))?;
-        Ok(segs)
-    }
-
     /// Executa `f` no modelo carregado, descendo a escada (OOM / falha do runtime da GPU) quando preciso.
     pub fn call<T>(&mut self, mut f: impl FnMut(&WhisperModel) -> Result<T>) -> Result<T> {
         loop {
@@ -373,6 +349,80 @@ impl Engine {
             return self.degrade_to_cpu(&format!("falha do runtime da GPU ({})", trunc(&msg, 160)));
         }
         false
+    }
+}
+
+// ----------------------------------------------------------------------------- revisão em lote
+/// Beam da revisão: um pouco mais largo que o da transcrição, que já errou nesses trechos.
+fn refine_beam(beam: usize) -> usize {
+    if beam >= 5 {
+        8
+    } else {
+        beam
+    }
+}
+
+/// `RefineBackend` sobre o Engine: lotes do tamanho que a transcrição usa na mesma memória
+/// (janelas × beam constante), encoder uma vez por lote, decodificações em lote.
+pub struct EngineRefiner<'a> {
+    eng: &'a mut Engine,
+    language: Option<String>,
+    task: String,
+    enc: Option<super::whisper::EncodedWindows>,
+    /// teto local, reduzido à metade em OOM antes de descer a escada do Engine
+    cap: usize,
+}
+
+impl<'a> EngineRefiner<'a> {
+    pub fn new(eng: &'a mut Engine, language: Option<String>, task: &str) -> Self {
+        Self { eng, language, task: task.to_string(), enc: None, cap: usize::MAX }
+    }
+
+    fn natural_batch(&self) -> usize {
+        let s = self.eng.step();
+        let beam = refine_beam(s.beam).max(1);
+        if s.device != "cuda" {
+            1
+        } else if s.batch == 0 {
+            (4 * s.beam / beam).max(1)
+        } else {
+            (s.batch * s.beam / beam).max(1)
+        }
+    }
+}
+
+impl refine::RefineBackend for EngineRefiner<'_> {
+    fn batch_size(&self) -> usize {
+        self.natural_batch().min(self.cap)
+    }
+
+    fn encode(&mut self, audios: &[&[f32]]) -> Result<()> {
+        self.enc = None;
+        self.eng.ensure_loaded()?;
+        let m = self.eng.model.as_ref().unwrap();
+        self.enc = Some(m.encode_windows(audios, self.language.as_deref(), &self.task)?);
+        Ok(())
+    }
+
+    fn decode(&mut self, prompts: &[(Option<&str>, Option<&str>)]) -> Result<Vec<super::whisper::WindowDecode>> {
+        let ew = self.enc.as_ref().ok_or_else(|| anyhow!("decode sem encode"))?;
+        let beam = refine_beam(self.eng.step().beam);
+        self.eng.model.as_ref().ok_or_else(|| anyhow!("modelo descarregado"))?.decode_windows(ew, prompts, beam)
+    }
+
+    fn recover(&mut self, e: &anyhow::Error) -> bool {
+        self.enc = None;
+        let msg = format!("{e:#}");
+        if OOM_PATTERNS.is_match(&msg) && self.batch_size() > 1 {
+            self.cap = (self.batch_size() / 2).max(1);
+            (self.eng.emit)("log", json!(format!("Revisão: memória insuficiente; lotes de {} janelas.", self.cap)));
+            return true;
+        }
+        let ok = self.eng.recover(e, " na revisão");
+        if ok {
+            self.cap = usize::MAX;
+        }
+        ok
     }
 }
 
@@ -853,20 +903,8 @@ fn refine_stage(
             .map(String::from)
             .or_else(|| j.job(job_id).ok().flatten().and_then(|x| x.detected_language));
         let task = cfg.get("task").and_then(|v| v.as_str()).unwrap_or("transcribe").to_string();
-        let decode = |audio: &[f32], prompt: Option<&str>, hot: Option<&str>| -> Result<Vec<DecodedSegment>> {
-            loop {
-                match eng.refine_decode(audio, language.as_deref(), &task, prompt, hot) {
-                    Ok(s) => return Ok(s),
-                    Err(e) => {
-                        if eng.recover(&e, " na revisão") {
-                            continue;
-                        }
-                        return Err(e);
-                    }
-                }
-            }
-        };
-        refine::refine_job(j, job_id, wav, decode, throttled(emit, "refine_progress"), cancel)
+        let mut backend = EngineRefiner::new(eng, language, &task);
+        refine::refine_job(j, job_id, wav, &mut backend, throttled(emit, "refine_progress"), cancel)
     })();
     if let Some(mut e) = own {
         e.close();

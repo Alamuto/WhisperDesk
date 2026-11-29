@@ -340,6 +340,7 @@ impl WhisperModel {
         enc: &StorageView,
         num_frames: &[usize],
         mut last_speech: f64,
+        independent: bool,
     ) -> Result<f64> {
         if segments.is_empty() {
             return Ok(last_speech);
@@ -380,6 +381,10 @@ impl WhisperModel {
             medmax.push((median, max_d));
         }
         for (si, seg) in segments.iter_mut().enumerate() {
+            if independent {
+                // janelas sem relação temporal entre si (revisão): cada uma começa do zero
+                last_speech = 0.0;
+            }
             let mut wi = 0;
             let time_offset = seg[0].seek as f64 / FRAMES_PER_SECOND as f64;
             let (median, max_d) = medmax.get(si).copied().unwrap_or((0.0, 0.0));
@@ -601,7 +606,7 @@ impl WhisperModel {
             seek = new_seek;
             if o.word_timestamps {
                 let mut wrap = vec![cur];
-                self.add_word_timestamps(&mut wrap, tk, &enc, &[segment_size], last_speech)?;
+                self.add_word_timestamps(&mut wrap, tk, &enc, &[segment_size], last_speech, false)?;
                 cur = wrap.pop().unwrap();
                 if !single_ending {
                     if let Some(lwe) = get_end(&cur) {
@@ -776,7 +781,7 @@ impl WhisperModel {
                 extra.push((avg, r.no_speech_prob as f64));
             }
             if o.word_timestamps {
-                last_speech = self.add_word_timestamps(&mut segmented, &tk, &enc, &sizes, last_speech)?;
+                last_speech = self.add_word_timestamps(&mut segmented, &tk, &enc, &sizes, last_speech, false)?;
             }
             for (subs, (avg, nsp)) in segmented.into_iter().zip(extra) {
                 for s in subs {
@@ -798,6 +803,161 @@ impl WhisperModel {
             i = j;
         }
         Ok((out, info))
+    }
+}
+
+/// Lote de janelas curtas (≤ 30 s) já passadas pelo encoder, para a revisão contextual: a mesma saída
+/// do encoder atende a várias decodificações com prompts diferentes, todas em lote.
+pub struct EncodedWindows {
+    enc: StorageView<'static>,
+    frames: Vec<usize>,
+    durations: Vec<f64>,
+    tk: Tokenizer,
+}
+
+impl EncodedWindows {
+    pub fn len(&self) -> usize {
+        self.frames.len()
+    }
+}
+
+/// Resultado de uma janela: palavras com tempo relativo ao início da janela.
+#[derive(Clone, Debug, Default)]
+pub struct WindowDecode {
+    pub words: Vec<DecodedWord>,
+    pub avg_logprob: f64,
+    pub no_speech_prob: f64,
+    pub compression_ratio: f64,
+}
+
+/// Teto de tokens gerados por segundo de janela: fala rápida fica em ~7; acima disso é laço de repetição.
+const REFINE_TOKENS_PER_S: f64 = 12.0;
+
+impl WhisperModel {
+    /// Mel + encoder de várias janelas de uma vez (cada uma ≤ 30 s). `language` None ⇒ detecção
+    /// pela maioria das janelas do lote.
+    pub fn encode_windows(&self, audios: &[&[f32]], language: Option<&str>, task: &str) -> Result<EncodedWindows> {
+        let b = audios.len();
+        if b == 0 {
+            return Err(anyhow!("lote vazio"));
+        }
+        let n_mels = self.fe.n_mels;
+        let mut batch = Vec::with_capacity(b * n_mels * NB_MAX_FRAMES);
+        let mut frames = Vec::with_capacity(b);
+        let mut durations = Vec::with_capacity(b);
+        for a in audios {
+            let m = self.fe.compute(a, 160);
+            let nf = m.n_frames.saturating_sub(1).min(NB_MAX_FRAMES);
+            batch.extend(m.window(0, nf, NB_MAX_FRAMES));
+            frames.push(nf);
+            durations.push((a.len() as f64 / SAMPLING_RATE as f64).min(30.0));
+        }
+        let enc = self.encode(&mut batch, b)?;
+        let lang = if !self.multilingual {
+            "en".to_string()
+        } else if let Some(l) = language.filter(|l| !l.is_empty()) {
+            l.to_string()
+        } else {
+            let res = self.model.detect_language(&enc)?;
+            let mut votes: Vec<(String, usize)> = Vec::new();
+            for r in &res {
+                if let Some(first) = r.first() {
+                    let l = det_parse(first).0.trim_start_matches("<|").trim_end_matches("|>").to_string();
+                    match votes.iter_mut().find(|v| v.0 == l) {
+                        Some(v) => v.1 += 1,
+                        None => votes.push((l, 1)),
+                    }
+                }
+            }
+            votes.into_iter().max_by_key(|v| v.1).map(|v| v.0).unwrap_or_else(|| "en".into())
+        };
+        let tk = self.tokenizer(task, &lang)?;
+        Ok(EncodedWindows { enc, frames, durations, tk })
+    }
+
+    /// Uma decodificação (beam, sem timestamps, sem fallback de temperatura) de cada janela do lote,
+    /// cada uma com o seu prompt `(contexto anterior, hotwords)`, seguida do alinhamento das palavras.
+    ///
+    /// O CTranslate2 exige o <|startoftranscript|> na mesma posição em todo o lote: os prompts são
+    /// igualados descartando os tokens mais antigos do contexto. Ou todas as janelas têm prompt, ou
+    /// nenhuma tem (quem chama garante).
+    pub fn decode_windows(&self, ew: &EncodedWindows, prompts: &[(Option<&str>, Option<&str>)], beam: usize) -> Result<Vec<WindowDecode>> {
+        let tk = &ew.tk;
+        let b = ew.len();
+        if prompts.len() != b {
+            return Err(anyhow!("decode_windows: {} prompts para {} janelas", prompts.len(), b));
+        }
+        let half = MAX_LENGTH / 2 - 1;
+        let mut bodies: Vec<(Vec<usize>, Vec<usize>)> = prompts
+            .iter()
+            .map(|(p, h)| {
+                let mut hot = h.filter(|h| !h.trim().is_empty()).map(|h| tk.encode(&format!(" {}", h.trim()))).unwrap_or_default();
+                hot.truncate(half);
+                let mut prev = p.filter(|p| !p.trim().is_empty()).map(|p| tk.encode(&format!(" {}", p.trim()))).unwrap_or_default();
+                let keep = half.saturating_sub(hot.len());
+                if prev.len() > keep {
+                    prev.drain(..prev.len() - keep);
+                }
+                (hot, prev)
+            })
+            .collect();
+        let target = bodies.iter().map(|(h, p)| h.len() + p.len()).min().unwrap_or(0);
+        if target == 0 && bodies.iter().any(|(h, p)| h.len() + p.len() > 0) {
+            return Err(anyhow!("decode_windows: lote mistura janelas com e sem prompt"));
+        }
+        for (hot, prev) in bodies.iter_mut() {
+            let mut excess = hot.len() + prev.len() - target;
+            let d = excess.min(prev.len());
+            prev.drain(..d);
+            excess -= d;
+            hot.truncate(hot.len() - excess);
+        }
+        let sot = tk.sot_sequence();
+        let token_prompts: Vec<Vec<usize>> = bodies
+            .iter()
+            .map(|(hot, prev)| {
+                let mut v = Vec::with_capacity(target + sot.len() + 2);
+                if target > 0 {
+                    v.push(tk.sot_prev);
+                    v.extend_from_slice(hot);
+                    v.extend_from_slice(prev);
+                }
+                v.extend_from_slice(&sot);
+                v.push(tk.no_timestamps);
+                v
+            })
+            .collect();
+        let prompt_s: Vec<Vec<String>> = token_prompts.iter().map(|p| self.tokens_str(tk, p)).collect();
+        let longest = ew.durations.iter().cloned().fold(0.0, f64::max);
+        let gen_cap = (longest * REFINE_TOKENS_PER_S).ceil() as usize + 16;
+        // no CTranslate2, a geração do Whisper vai até min(max_length/2, max_length - prompt)
+        let max_length = (2 * gen_cap).max(token_prompts[0].len() + gen_cap).min(MAX_LENGTH);
+        let o = TranscribeOptions { beam_size: beam.max(1), ..Default::default() };
+        let wo = self.base_options(&o, tk, max_length);
+        let results = self.model.generate(&ew.enc, &prompt_s, &wo)?;
+        let mut out: Vec<WindowDecode> = Vec::with_capacity(b);
+        let mut subs: Vec<Vec<Sub>> = Vec::with_capacity(b);
+        for (k, r) in results.iter().enumerate() {
+            let tokens: Vec<usize> = r.sequences_ids.first().cloned().unwrap_or_default().into_iter().filter(|&t| t < tk.eot).collect();
+            let seq_len = tokens.len() as f64;
+            let score = r.scores.first().copied().unwrap_or(0.0) as f64;
+            let avg = score * seq_len.powf(o.length_penalty as f64) / (seq_len + 1.0);
+            let text = tk.decode(&tokens);
+            out.push(WindowDecode {
+                words: Vec::new(),
+                avg_logprob: avg,
+                no_speech_prob: r.no_speech_prob as f64,
+                compression_ratio: compression_ratio(text.trim()),
+            });
+            subs.push(vec![Sub { seek: 0, start: 0.0, end: ew.durations[k], tokens, words: Vec::new() }]);
+        }
+        if subs.iter().any(|s| !s[0].tokens.is_empty()) {
+            self.add_word_timestamps(&mut subs, tk, &ew.enc, &ew.frames, 0.0, true)?;
+        }
+        for (d, s) in out.iter_mut().zip(subs) {
+            d.words = s.into_iter().next().map(|x| x.words).unwrap_or_default();
+        }
+        Ok(out)
     }
 }
 

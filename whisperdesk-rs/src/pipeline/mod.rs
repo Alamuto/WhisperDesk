@@ -54,3 +54,5 @@ pub fn ort_session(path: &std::path::Path, inter: usize, intra: usize) -> anyhow
     let mut b = b.with_intra_threads(intra).map_err(|x| err(x.to_string()))?;
     b.commit_from_file(path).map_err(|x| err(format!("{} ({x})", path.display())))
 }
+#[cfg(test)]
+mod refine_bench;
