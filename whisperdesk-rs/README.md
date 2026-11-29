@@ -13,7 +13,7 @@ Seu áudio nunca sai do computador.
 ![CTranslate2](https://img.shields.io/badge/motor-CTranslate2-4B8BBE)
 ![CUDA 12](https://img.shields.io/badge/GPU-CUDA%2012-76B900?logo=nvidia&logoColor=white)
 ![Windows 10/11 x64](https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078D6?logo=windows)
-![Versão 2.2.0](https://img.shields.io/badge/vers%C3%A3o-2.2.0-7C5CFF)
+![Versão 2.2.1](https://img.shields.io/badge/vers%C3%A3o-2.2.1-7C5CFF)
 ![Licença MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-informational)
 
 **[⬇ Baixar para Windows (instalador ou portátil)](../../releases/latest)**
