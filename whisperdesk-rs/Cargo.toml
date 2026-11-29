@@ -12,8 +12,10 @@ path = "src/main.rs"
 
 [features]
 default = []
-# Aceleração NVIDIA (exige o CUDA Toolkit no build; cuBLAS/cuDNN são carregados sob demanda em runtime).
-cuda = ["ct2rs-sys/cuda", "ct2rs-sys/cudnn", "ct2rs-sys/cuda-dynamic-loading"]
+# Aceleração NVIDIA (exige o CUDA Toolkit no build). O cuBLAS é carregado sob demanda em runtime (pacote de
+# GPU baixado pelo app); sem cuDNN, o Conv1D na GPU usa a implementação própria do CTranslate2 (im2col +
+# GEMM), e o executável não depende de nenhuma DLL da NVIDIA para abrir.
+cuda = ["ct2rs-sys/cuda", "ct2rs-sys/cuda-dynamic-loading"]
 
 [dependencies]
 # o manifesto do Windows vem de packaging/WhisperDesk.manifest (build.rs)

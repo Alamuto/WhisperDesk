@@ -2,14 +2,22 @@
 #   dist\WhisperDesk\                         pasta do app (portátil)
 #   dist\WhisperDesk-rs-<versão>-portable-x64.zip
 #   dist\WhisperDesk-rs-<versão>-setup-x64.exe (Inno Setup 6)
-# Uso:  . .\dev.ps1; .\package.ps1 [-SkipBuild]
-param([switch]$SkipBuild)
+# Uso:  .\package.ps1 [-SkipBuild] [-CpuOnly]
+# Por padrão compila com aceleração NVIDIA (exige o CUDA Toolkit 12); o executável abre normalmente em PCs sem
+# GPU, e as bibliotecas cuBLAS são baixadas pelo próprio app só quando há placa NVIDIA.
+param([switch]$SkipBuild, [switch]$CpuOnly)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 
 $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
 if (-not $SkipBuild) {
-    cargo build --release
+    if ($CpuOnly) {
+        . .\dev.ps1
+        cargo build --release
+    } else {
+        . .\dev.ps1 -Cuda
+        cargo build --release --features cuda
+    }
     if ($LASTEXITCODE -ne 0) { throw "cargo build falhou" }
 }
 
