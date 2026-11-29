@@ -1,0 +1,3 @@
+# O CTranslate2 (ct2rs-sys) é compilado com o CRT estático (/MT): todo o resto precisa acompanhar.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
