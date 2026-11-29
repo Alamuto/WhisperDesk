@@ -4,12 +4,12 @@ fn main() {
     #[cfg(windows)]
     {
         let mut res = winresource::WindowsResource::new();
-        res.set_icon("../assets/icon.ico");
+        res.set_icon("assets/icon.ico");
         res.set("ProductName", "WhisperDesk");
         res.set("FileDescription", "WhisperDesk");
         res.set("CompanyName", "WhisperDesk");
         res.set("LegalCopyright", "MIT License");
-        res.set_manifest_file("../packaging/WhisperDesk.manifest");
+        res.set_manifest_file("packaging/WhisperDesk.manifest");
         if let Err(e) = res.compile() {
             println!("cargo:warning=recurso Windows não compilado: {e}");
         }

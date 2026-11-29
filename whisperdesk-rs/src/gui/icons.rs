@@ -270,7 +270,7 @@ impl AssetSource for Assets {
             return Ok(svg_source(name, stroke).map(|s| Cow::Owned(s.into_bytes())));
         }
         if path == "icon.png" {
-            return Ok(Some(Cow::Borrowed(include_bytes!("../../../assets/icon.png"))));
+            return Ok(Some(Cow::Borrowed(include_bytes!("../../assets/icon.png"))));
         }
         Ok(None)
     }

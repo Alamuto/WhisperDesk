@@ -1,0 +1,177 @@
+<div align="center">
+
+<img src="assets/icon.png" width="96" alt="WhisperDesk">
+
+# WhisperDesk (Rust + gpui)
+
+**Transcrição de áudio e vídeo 100% local, com Whisper — reescrita nativa em Rust com a interface em [gpui](https://www.gpui.rs/).**
+
+Seu áudio nunca sai do computador.
+
+![Rust](https://img.shields.io/badge/Rust-stable-000000?logo=rust)
+![gpui 0.2](https://img.shields.io/badge/UI-gpui%200.2-7C5CFF)
+![CTranslate2](https://img.shields.io/badge/motor-CTranslate2-4B8BBE)
+![Windows 10/11 x64](https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078D6?logo=windows)
+![Versão 2.2.0](https://img.shields.io/badge/vers%C3%A3o-2.2.0-7C5CFF)
+![Licença MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-informational)
+
+<br>
+
+<img src="docs/screenshot.png" width="900" alt="WhisperDesk mostrando uma transcrição com player de forma de onda e o histórico aberto, no tema escuro">
+
+</div>
+
+> **English summary** — A native Rust port of [WhisperDesk](https://github.com/Alamuto/WhisperDesk), the private,
+> offline desktop transcriber, with the same features and look, rebuilt on gpui (Zed's GPU-accelerated UI framework)
+> and CTranslate2 through `ct2rs`. Drop in an audio or video file and get a timestamped transcript with a synced
+> waveform player, search, confidence colors, suggestions for doubtful passages, speaker identification, live
+> microphone transcription, a queue and export to SRT/VTT/TXT/JSON/CSV. Long recordings are split at silences and
+> journaled to disk, so pausing, closing or crashing never loses finished work. No Python, no Qt, one executable.
+
+---
+
+## Sumário
+
+- [O que é](#o-que-é)
+- [Recursos](#recursos)
+- [Diferenças em relação à versão Python](#diferenças-em-relação-à-versão-python)
+- [Compilar](#compilar)
+- [Modelos](#modelos)
+- [Onde ficam os dados](#onde-ficam-os-dados)
+- [Arquitetura](#arquitetura)
+- [Licenças](#licenças)
+
+## O que é
+
+Esta é a reescrita do [WhisperDesk](https://github.com/Alamuto/WhisperDesk) em Rust, mantendo a mesma
+funcionalidade e a mesma estética do original em PySide6 / Qt 6. O modelo Whisper roda pelo CTranslate2 (o mesmo
+motor do faster-whisper), a interface é desenhada na GPU pelo gpui e tudo sai num executável nativo: o usuário não
+precisa de Python, Qt nem FFmpeg instalados.
+
+## Recursos
+
+- **Arrastar e soltar** em qualquer ponto da janela, "Abrir com" e **instância única** que recebe novos arquivos.
+- **Áudio e vídeo**: decodificação nativa com Symphonia (WAV, MP3, FLAC, AAC/M4A, OGG/Vorbis, MP4…); para formatos
+  que ele não lê (Opus, AC-3, DTS, trilhas exóticas) usa o FFmpeg do sistema, se existir.
+- **Arquivos longos** divididos em blocos cortados nos silêncios (Silero VAD v6). Cada bloco concluído vai para um
+  diário SQLite: dá para pausar, fechar o app ou sobreviver a uma queda e retomar do último bloco.
+- **Worker em processo separado**: um travamento do modelo nunca derruba a interface.
+- **Transcrição ou tradução para inglês**, em ~100 idiomas com detecção automática.
+- **Revisão contextual**: trechos de baixa confiança são retranscritos com a conversa ao redor como contexto e
+  aparecem como sugestões que você aceita ou mantém, uma a uma ou todas de vez.
+- **Identificação de falantes** local (embeddings WeSpeaker ResNet34 + agrupamento aglomerativo).
+- **Transcrição ao vivo do microfone.**
+- **Fila** de vários arquivos, transcritos um depois do outro.
+- **Player sincronizado** com forma de onda, velocidade de reprodução e clique no trecho para pular até ele.
+- **Busca** na transcrição, **cores por confiança**, **edição do texto** e filtro de alucinações comuns do Whisper.
+- **Exportação** para SRT, WebVTT, TXT (com ou sem tempos), JSON com palavras e CSV.
+- **Histórico** pesquisável de transcrições anteriores.
+- **Temas claro e escuro** e interface em 10 idiomas: inglês, chinês, hindi, espanhol, francês, árabe, alemão,
+  russo, turco e português.
+
+## Diferenças em relação à versão Python
+
+- **Só CPU por padrão.** A aceleração NVIDIA existe atrás da feature `cuda`, que exige o CUDA Toolkit na hora
+  do build (veja [Compilar](#compilar)).
+- **Testado no Windows 10/11 x64.** O código tem os caminhos de Linux e macOS, mas ainda não foi compilado nem
+  testado nesses sistemas.
+- **Ainda não há instalador**, e os modos de linha de comando `--selftest` / `--selftest-transcribe` do original
+  não foram portados.
+- **gpui com patch.** O `vendor/gpui` é o gpui 0.2.2 com uma correção para um pânico no truncamento de texto.
+- **Árabe** é moldado (formas de apresentação) e reordenado pelo algoritmo bidi do Unicode antes de chegar ao
+  gpui, que no Windows desenha todo texto da esquerda para a direita.
+
+## Compilar
+
+### Pré-requisitos (Windows)
+
+- [Rust](https://rustup.rs/) estável, alvo `x86_64-pc-windows-msvc`.
+- Visual Studio 2022 Build Tools com a carga de trabalho **Desenvolvimento para desktop com C++**, incluindo
+  **CMake** e **Clang/LLVM** (usados para compilar o CTranslate2).
+
+```powershell
+winget install Rustlang.Rustup
+winget install Microsoft.VisualStudio.2022.BuildTools --override "--quiet --wait --add Microsoft.VisualStudio.Workload.VCTools --add Microsoft.VisualStudio.Component.VC.CMake.Project --add Microsoft.VisualStudio.Component.VC.Llvm.Clang --includeRecommended"
+```
+
+### Build
+
+O `dev.ps1` coloca o CMake e o LLVM das Build Tools no `PATH` (ajuste o caminho no script se a instalação não
+estiver no lugar padrão):
+
+```powershell
+. .\dev.ps1
+cargo build --release
+```
+
+O executável fica em `target\release\WhisperDesk.exe`, com o `onnxruntime.dll` copiado ao lado pelo `build.rs`.
+A primeira compilação demora, porque o CTranslate2 é compilado do código-fonte.
+
+Com GPU NVIDIA (exige o CUDA Toolkit e o cuDNN instalados):
+
+```powershell
+cargo build --release --features cuda
+```
+
+### Testes
+
+```powershell
+cargo test --bin WhisperDesk
+```
+
+## Modelos
+
+Os modelos Whisper são baixados do Hugging Face na primeira vez que são usados — é o único acesso à rede do app,
+além do modelo de falantes (também só uma vez). Modelos já presentes no cache do Hugging Face são reaproveitados.
+
+| Modelo           | Download |
+| ---------------- | -------: |
+| `tiny`           |   ~75 MB |
+| `base`           |  ~145 MB |
+| `small`          |  ~484 MB |
+| `medium`         |  ~1,5 GB |
+| `large-v3-turbo` |  ~1,6 GB |
+| `large-v2`       |  ~3,1 GB |
+| `large-v3`       |  ~3,1 GB |
+
+O padrão é o `large-v3-turbo`.
+
+## Onde ficam os dados
+
+| O quê                         | Windows                               | Linux                              | macOS                                     |
+| ----------------------------- | ------------------------------------- | ---------------------------------- | ----------------------------------------- |
+| Configurações (`config.json`) | `%APPDATA%\WhisperDesk`               | `~/.config/WhisperDesk`            | `~/Library/Application Support/WhisperDesk` |
+| Modelos, trabalhos, logs      | `%LOCALAPPDATA%\WhisperDesk`          | `~/.local/share/WhisperDesk`       | `~/Library/Application Support/WhisperDesk` |
+
+São as mesmas pastas da versão Python: configurações, modelos e histórico são compartilhados entre as duas.
+
+## Arquitetura
+
+```
+src/
+├── main.rs          entrada: interface, ou --worker / --live como processo filho
+├── config.rs        configurações persistentes
+├── paths.rs         pastas de dados por sistema
+├── gpu_pack.rs      detecção e pacote de bibliotecas da GPU
+├── app_core/        player de áudio, monitor de GPU, instância única
+├── pipeline/        o motor
+│   ├── media.rs         decodificação (Symphonia / FFmpeg) e reamostragem
+│   ├── vad.rs           Silero VAD (ONNX Runtime)
+│   ├── planner.rs       divisão em blocos nos silêncios
+│   ├── journal.rs       diário SQLite dos trabalhos
+│   ├── whisper.rs       CTranslate2 via ct2rs-sys
+│   ├── worker.rs        processo de transcrição
+│   ├── live_worker.rs   transcrição do microfone
+│   ├── refine.rs        revisão contextual dos trechos duvidosos
+│   ├── diarize.rs       identificação de falantes
+│   ├── hallucination.rs filtro de alucinações
+│   └── exporters.rs     SRT, VTT, TXT, JSON, CSV
+├── gui/             interface em gpui (janela, painéis, menus, diálogos, tema, animações)
+└── utils/           i18n, moldagem de árabe, forma de onda, integração com o desktop
+```
+
+## Licenças
+
+O WhisperDesk é distribuído sob a [licença MIT](LICENSE). Os componentes de terceiros — CTranslate2, ONNX Runtime,
+Silero VAD, gpui, os modelos Whisper e WeSpeaker e as demais dependências — mantêm as próprias licenças; veja
+[`packaging/THIRD_PARTY_NOTICES.txt`](packaging/THIRD_PARTY_NOTICES.txt).
