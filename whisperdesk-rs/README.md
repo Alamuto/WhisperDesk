@@ -11,6 +11,7 @@ Seu áudio nunca sai do computador.
 ![Rust](https://img.shields.io/badge/Rust-stable-000000?logo=rust)
 ![gpui 0.2](https://img.shields.io/badge/UI-gpui%200.2-7C5CFF)
 ![CTranslate2](https://img.shields.io/badge/motor-CTranslate2-4B8BBE)
+![CUDA 12](https://img.shields.io/badge/GPU-CUDA%2012-76B900?logo=nvidia&logoColor=white)
 ![Windows 10/11 x64](https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078D6?logo=windows)
 ![Versão 2.2.0](https://img.shields.io/badge/vers%C3%A3o-2.2.0-7C5CFF)
 ![Licença MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-informational)
@@ -74,8 +75,8 @@ precisa de Python, Qt nem FFmpeg instalados.
 
 ## Diferenças em relação à versão Python
 
-- **Só CPU por padrão.** A aceleração NVIDIA existe atrás da feature `cuda`, que exige o CUDA Toolkit na hora
-  do build (veja [Compilar](#compilar)).
+- **GPU sem cuDNN.** O Conv1D na GPU usa a implementação própria do CTranslate2 (im2col + cuBLAS), então o pacote
+  de GPU baixado pelo app traz só o cuBLAS, e o executável abre normalmente em PCs sem placa NVIDIA.
 - **Testado no Windows 10/11 x64.** O código tem os caminhos de Linux e macOS, mas ainda não foi compilado nem
   testado nesses sistemas.
 - **Instala ao lado da versão Python**: pasta, entrada em "Programas" e "Abrir com" próprios (aparece como
@@ -95,6 +96,13 @@ Baixe em [Releases](../../releases/latest) (Windows 10/11 x64):
 
 Os dois são completos: trazem o ONNX Runtime, o Silero VAD e o runtime do Visual C++, então não é preciso instalar
 mais nada. Só o modelo Whisper escolhido é baixado, uma vez, no primeiro uso.
+
+### Aceleração por GPU
+
+Com uma placa NVIDIA (GTX 10xx a RTX 50xx, driver recente), o app oferece na primeira abertura baixar as
+bibliotecas cuBLAS (~527 MB, uma única vez) e passa a transcrever na GPU, em float16, voltando para a CPU se faltar
+memória de vídeo. Numa RTX 4070 SUPER, 20 minutos de áudio levam cerca de 14 s com o `large-v3-turbo`. Sem placa
+NVIDIA, tudo roda na CPU, sem download extra.
 
 ## Compilar
 
@@ -122,9 +130,11 @@ cargo build --release
 O executável fica em `target\release\WhisperDesk.exe`, com o `onnxruntime.dll` copiado ao lado pelo `build.rs`.
 A primeira compilação demora, porque o CTranslate2 é compilado do código-fonte.
 
-Com GPU NVIDIA (exige o CUDA Toolkit e o cuDNN instalados):
+Com aceleração NVIDIA (exige o CUDA Toolkit 12: `winget install Nvidia.CUDA --version 12.9`). O `-Cuda` monta o
+ambiente do Visual C++ com Ninja e define as arquiteturas de GPU (`CUDAARCHS`):
 
 ```powershell
+. .\dev.ps1 -Cuda
 cargo build --release --features cuda
 ```
 
@@ -133,11 +143,11 @@ cargo build --release --features cuda
 Com o [Inno Setup 6](https://jrsoftware.org/isinfo.php) instalado (`winget install JRSoftware.InnoSetup`):
 
 ```powershell
-. .\dev.ps1
 .\package.ps1
 ```
 
-Gera em `dist\` a pasta do app, o `.zip` portátil e o instalador.
+Compila com CUDA (use `-CpuOnly` para um build só de CPU) e gera em `dist\` a pasta do app, o `.zip` portátil e o
+instalador.
 
 ### Testes
 
