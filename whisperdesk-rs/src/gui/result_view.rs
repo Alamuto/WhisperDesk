@@ -21,6 +21,7 @@ use super::theme::{alpha, mono_font, t};
 use super::widgets::*;
 use crate::config as app_config;
 use crate::pipeline::exporters::{fmt_short, to_txt, SubtitleLayout, EXPORT_FORMATS};
+use crate::pipeline::search;
 use crate::pipeline::refine::changed_tokens;
 use crate::pipeline::service;
 use crate::pipeline::types::Segment;
@@ -471,7 +472,7 @@ impl ResultView {
             return;
         }
         let rows: Vec<usize> =
-            (0..self.segs.len()).filter(|&i| self.segs[i].text.to_lowercase().contains(&q)).collect();
+            (0..self.segs.len()).filter(|&i| search::contains(&self.segs[i].text, &q)).collect();
         self.match_label = if rows.is_empty() { tr("no_matches") } else { format!("{} {}", rows.len(), tr("matches")) };
         self.match_rows = Rc::new(rows.iter().copied().collect());
         self.match_list = rows;
@@ -599,6 +600,16 @@ pub fn focus_search(this: &mut MainWindow, window: &mut Window, cx: &mut Cx) {
     window.focus(&s.focus_handle(cx));
     s.update(cx, |i, cx| i.select_all_text(cx));
     this.result.list_focused = false;
+}
+
+/// Põe `q` na busca da transcrição aberta (destaca e vai à primeira ocorrência).
+pub fn set_search(this: &mut MainWindow, q: &str, cx: &mut Cx) {
+    let s = this.result.search.clone();
+    s.update(cx, |i, cx| i.set_text(q.to_string(), cx));
+    // abrir a transcrição pede para limpar a busca no próximo render; aqui ela é intencional
+    this.result.search_clear_pending = false;
+    this.result.on_search_changed(q);
+    cx.notify();
 }
 
 fn clear_search(this: &mut MainWindow, cx: &mut Cx) {
@@ -1087,30 +1098,7 @@ fn merge_highlights(len: usize, layers: Vec<(usize, usize, HighlightStyle)>) -> 
 }
 
 fn find_all_ci(text: &str, q: &str) -> Vec<(usize, usize)> {
-    let mut out = Vec::new();
-    if q.is_empty() {
-        return out;
-    }
-    let low = text.to_lowercase();
-    if low.len() != text.len() {
-        return out;
-    }
-    let mut from = 0;
-    while let Some(i) = low[from..].find(q) {
-        let a = from + i;
-        let b = a + q.len();
-        if text.is_char_boundary(a) && text.is_char_boundary(b) {
-            out.push((a, b));
-        }
-        from = b.max(a + 1);
-        while from < low.len() && !low.is_char_boundary(from) {
-            from += 1;
-        }
-        if from >= low.len() {
-            break;
-        }
-    }
-    out
+    search::find_all(text, q)
 }
 
 fn pill_text_w(s: &str) -> f32 {

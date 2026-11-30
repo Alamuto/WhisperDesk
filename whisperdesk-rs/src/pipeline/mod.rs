@@ -17,6 +17,7 @@ pub mod models;
 pub mod planner;
 pub mod pyjson;
 pub mod refine;
+pub mod search;
 pub mod segmenter;
 pub mod service;
 pub mod tokenizer;

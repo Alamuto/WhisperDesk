@@ -79,7 +79,8 @@ precisa de Python, Qt nem FFmpeg instalados.
 - **Exportação** para SRT, WebVTT, TXT (com ou sem tempos), JSON com palavras, CSV, Markdown e Word (.docx), estes
   dois em parágrafos por falante e pausa, com tempos.
 - **Linha de comando** (`whisperdesk-cli`) para transcrever em scripts e em lote.
-- **Histórico** pesquisável de transcrições anteriores.
+- **Histórico** pesquisável pelo nome e pelo texto das transcrições (sem diferenciar maiúsculas nem acentos); ao abrir um resultado, a busca já fica marcada na transcrição.
+- **Copiar diagnóstico** (menu ⋯): versão, sistema, GPU, modelos e o fim do log para colar num relato de problema, sem nomes de arquivo nem texto transcrito.
 - **Aviso de nova versão**: uma vez por dia o app consulta o último release no GitHub e, se houver versão nova,
   oferece abrir a página de download. Dá para desligar ou verificar na hora pelo menu "⋯".
 - **Temas claro e escuro** e interface em 10 idiomas: inglês, chinês, hindi, espanhol, francês, árabe, alemão,

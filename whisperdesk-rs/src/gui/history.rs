@@ -2,7 +2,10 @@
 //! A gaveta lateral (busca + lista completa) e a lista compacta de recentes da tela inicial usam a
 //! mesma linha desenhada.
 
+use std::collections::HashMap;
 use std::path::Path;
+use std::rc::Rc;
+use std::time::Duration;
 
 use chrono::{Datelike, Local, TimeZone};
 use gpui::{div, prelude::*, px, AnyElement, Entity, FontWeight, MouseButton, SharedString, Window};
@@ -13,6 +16,7 @@ use super::text_input::{InputEvent, TextInput};
 use super::theme::{alpha, is_dark, t};
 use super::widgets::*;
 use crate::pipeline::journal::JobRow;
+use crate::pipeline::search::{self, TextHit};
 use crate::pipeline::service;
 use crate::tr;
 use crate::utils::i18n::tr;
@@ -109,18 +113,41 @@ pub struct HistoryPanel {
     pub filter: Entity<TextInput>,
     pub selected: Option<String>,
     pub enabled: bool,
+    /// Transcrições cujo texto tem a busca (`hits_query`), vindas da busca em segundo plano.
+    pub text_hits: Rc<HashMap<String, TextHit>>,
+    hits_query: String,
+    search_gen: u64,
 }
+
+/// Espera depois da última tecla antes de varrer o texto das transcrições.
+const TEXT_SEARCH_DEBOUNCE: Duration = Duration::from_millis(250);
+/// Busca no texto só a partir de 2 caracteres (1 casaria com quase tudo).
+const TEXT_SEARCH_MIN_CHARS: usize = 2;
 
 impl HistoryPanel {
     pub fn new(window: &mut Window, cx: &mut Cx) -> Self {
         let filter = cx.new(|cx| TextInput::new(cx, tr("filter_history")));
-        cx.subscribe_in(&filter, window, |_this: &mut MainWindow, _e, ev: &InputEvent, _w, cx| {
+        cx.subscribe_in(&filter, window, |this: &mut MainWindow, _e, ev: &InputEvent, _w, cx| {
             if matches!(ev, InputEvent::Changed) {
+                schedule_text_search(this, cx);
                 cx.notify();
             }
         })
         .detach();
-        Self { rows: Vec::new(), filter, selected: None, enabled: true }
+        Self {
+            rows: Vec::new(),
+            filter,
+            selected: None,
+            enabled: true,
+            text_hits: Rc::new(HashMap::new()),
+            hits_query: String::new(),
+            search_gen: 0,
+        }
+    }
+
+    /// O resultado da busca no texto, se ele corresponde ao que está no campo agora.
+    fn hit(&self, q: &str, id: &str) -> Option<&TextHit> {
+        (!q.is_empty() && self.hits_query == q).then(|| self.text_hits.get(id)).flatten()
     }
 
     pub fn refresh(&mut self) {
@@ -130,6 +157,42 @@ impl HistoryPanel {
     pub fn select_job(&mut self, job_id: Option<&str>) {
         self.selected = job_id.map(|s| s.to_string());
     }
+}
+
+/// Varre o texto das transcrições em segundo plano, um pouco depois da última tecla; uma busca mais nova
+/// descarta o resultado de uma anterior.
+pub fn schedule_text_search(this: &mut MainWindow, cx: &mut Cx) {
+    let q = this.history.filter.read(cx).content.to_string().trim().to_lowercase();
+    this.history.search_gen += 1;
+    let gen = this.history.search_gen;
+    if search::fold(&q).chars().count() < TEXT_SEARCH_MIN_CHARS {
+        this.history.text_hits = Rc::new(HashMap::new());
+        this.history.hits_query.clear();
+        return;
+    }
+    let db = crate::paths::journal_path();
+    cx.spawn(async move |weak, cx| {
+        cx.background_executor().timer(TEXT_SEARCH_DEBOUNCE).await;
+        if weak.read_with(cx, |this, _| this.history.search_gen != gen).unwrap_or(true) {
+            return;
+        }
+        let q2 = q.clone();
+        let res = cx.background_executor().spawn(async move { search::search_history(&db, &q2) }).await;
+        let _ = weak.update(cx, |this, cx| {
+            if this.history.search_gen != gen {
+                return;
+            }
+            match res {
+                Ok(hits) => {
+                    this.history.text_hits = Rc::new(hits);
+                    this.history.hits_query = q;
+                }
+                Err(e) => log::warn!("Busca no histórico: {e:#}"),
+            }
+            cx.notify();
+        });
+    })
+    .detach();
 }
 
 fn context_menu(row: &HistRow, pos: gpui::Point<gpui::Pixels>) -> MenuState {
@@ -169,7 +232,15 @@ fn context_menu(row: &HistRow, pos: gpui::Point<gpui::Pixels>) -> MenuState {
 }
 
 /// Linha do histórico (58 px na gaveta, 56 nos recentes).
-fn row_el(this: &mut MainWindow, cx: &mut Cx, prefix: &str, r: &HistRow, height: f32, enabled: bool) -> AnyElement {
+fn row_el(
+    this: &mut MainWindow,
+    cx: &mut Cx,
+    prefix: &str,
+    r: &HistRow,
+    height: f32,
+    enabled: bool,
+    hit: Option<(&TextHit, &str)>,
+) -> AnyElement {
     let th = t();
     let dark = is_dark();
     let id = format!("{prefix}#{}", r.id);
@@ -192,7 +263,11 @@ fn row_el(this: &mut MainWindow, cx: &mut Cx, prefix: &str, r: &HistRow, height:
         .items_center()
         .justify_center()
         .child(icon(if r.video { "file-video" } else { "file-audio" }, 18., if r.exists { th.accent_fg } else { th.text3 }));
-    let meta = if r.exists { r.meta.clone() } else { format!("{}  ·  {}", tr("source_missing_short"), r.meta) };
+    let meta = match hit {
+        Some((h, _)) => format!("{}×  ·  “{}”", h.count, h.snippet),
+        None if r.exists => r.meta.clone(),
+        None => format!("{}  ·  {}", tr("source_missing_short"), r.meta),
+    };
     let trailing: Option<AnyElement> = if hovered || selected {
         Some(icon_s("chevron-right", 16., th.text2, 1.8).into_any_element())
     } else if !r.exists {
@@ -200,7 +275,10 @@ fn row_el(this: &mut MainWindow, cx: &mut Cx, prefix: &str, r: &HistRow, height:
     } else {
         None
     };
-    let tipt = if r.exists { r.src.clone() } else { format!("{}\n{}", r.src, tr("source_missing")) };
+    let mut tipt = if r.exists { r.src.clone() } else { format!("{}\n{}", r.src, tr("source_missing")) };
+    if let Some((h, _)) = hit {
+        tipt = format!("{tipt}\n{}", tr!("text_hits", count = h.count, time = super::player::fmt_clock(h.start_ms as f64 / 1000.0)));
+    }
     let mut el = div()
         .id(SharedString::from(id.clone()))
         .h(px(height))
@@ -250,8 +328,15 @@ fn row_el(this: &mut MainWindow, cx: &mut Cx, prefix: &str, r: &HistRow, height:
         el = el.cursor_pointer();
         el = hoverable(el, &id, cx);
         let jid = r.id.clone();
+        let find = hit.map(|(_, q)| q.to_string());
         el = el.on_click(cx.listener(move |this, _e: &gpui::ClickEvent, w, cx| {
             this.on_history_entry_selected(&jid, w, cx);
+            // aberta pela busca no texto: a mesma busca já destaca e leva à primeira ocorrência
+            if let Some(q) = &find {
+                if this.result.job_id.as_deref() == Some(jid.as_str()) {
+                    super::result_view::set_search(this, q, cx);
+                }
+            }
         }));
         let row = r.clone();
         el = el.on_mouse_down(
@@ -271,12 +356,19 @@ pub fn render_panel(this: &mut MainWindow, window: &mut Window, cx: &mut Cx) -> 
     let enabled = this.history.enabled;
     let n = this.history.rows.len();
     let q = this.history.filter.read(cx).content.to_string().trim().to_lowercase();
-    let rows: Vec<HistRow> = this
+    // pelo nome/detalhes primeiro; depois as que só têm a busca no texto, mostrando o trecho
+    let by_name = |r: &HistRow| q.is_empty() || search::contains(&r.name, &q) || search::contains(&r.meta, &q);
+    let rows: Vec<(HistRow, bool)> = this
         .history
         .rows
         .iter()
-        .filter(|r| q.is_empty() || r.name.to_lowercase().contains(&q) || r.meta.to_lowercase().contains(&q))
-        .cloned()
+        .filter_map(|r| {
+            if by_name(r) {
+                Some((r.clone(), false))
+            } else {
+                this.history.hit(&q, &r.id).map(|_| (r.clone(), true))
+            }
+        })
         .collect();
     let clear_all = button(
         cx,
@@ -370,8 +462,10 @@ pub fn render_panel(this: &mut MainWindow, window: &mut Window, cx: &mut Cx) -> 
             );
         } else {
             let mut list = div().id("hist#list").flex().flex_col().flex_1().min_h(px(0.)).overflow_y_scroll();
-            for r in &rows {
-                list = list.child(row_el(this, cx, "hist", r, 58., enabled));
+            let hits = this.history.text_hits.clone();
+            for (r, text_only) in &rows {
+                let hit = if *text_only { hits.get(&r.id).map(|h| (h, q.as_str())) } else { None };
+                list = list.child(row_el(this, cx, "hist", r, 58., enabled, hit));
             }
             col = col.child(list);
         }
@@ -406,7 +500,7 @@ pub fn render_recent(this: &mut MainWindow, cx: &mut Cx) -> Option<AnyElement> {
         .child(div().flex().flex_row().items_center().child(overline(&tr("recent"))).child(div().flex_1()).when(more, |d| d.child(see_all)));
     let mut list = div().flex().flex_col().pb(px(4.));
     for r in &rows {
-        list = list.child(row_el(this, cx, "recent", r, 56., enabled));
+        list = list.child(row_el(this, cx, "recent", r, 56., enabled, None));
     }
     col = col.child(list);
     Some(col.into_any_element())
