@@ -490,7 +490,7 @@ impl ResultView {
         }
         let rows: Vec<usize> =
             (0..self.segs.len()).filter(|&i| search::contains(&self.segs[i].text, &q)).collect();
-        self.match_label = if rows.is_empty() { tr("no_matches") } else { format!("{} {}", rows.len(), tr("matches")) };
+        self.match_label = if rows.is_empty() { tr("no_matches") } else { tr!("matches", count = rows.len()) };
         self.match_rows = Rc::new(rows.iter().copied().collect());
         self.match_list = rows;
     }
