@@ -4,7 +4,7 @@
 
 #define AppName "WhisperDesk"
 #ifndef AppVersion
-  #define AppVersion "2.2.5"
+  #define AppVersion "2.2.6"
 #endif
 #define AppExe "WhisperDesk.exe"
 #define SrcDir "..\dist\WhisperDesk"

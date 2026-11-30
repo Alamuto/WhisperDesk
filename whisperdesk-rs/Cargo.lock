@@ -7371,7 +7371,7 @@ dependencies = [
 
 [[package]]
 name = "whisperdesk"
-version = "2.2.5"
+version = "2.2.6"
 dependencies = [
  "anyhow",
  "chrono",
