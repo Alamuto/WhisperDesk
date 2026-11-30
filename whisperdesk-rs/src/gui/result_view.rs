@@ -163,6 +163,8 @@ pub struct ResultView {
     pub search: Entity<TextInput>,
     list_focused: bool,
     refined: bool,
+    /// resultado de uma tradução: sem "revisar trechos duvidosos"
+    translated: bool,
 }
 
 fn norm_ws(s: &str) -> String {
@@ -213,6 +215,7 @@ impl ResultView {
             search,
             list_focused: false,
             refined: false,
+            translated: false,
         }
     }
 
@@ -407,6 +410,8 @@ impl ResultView {
         let has_job = self.has_job();
         self.editable = has_job && !self.live && !self.is_legacy();
         self.refined = has_job && self.job_id.as_deref().map(service::is_refined).unwrap_or(false);
+        self.translated = has_job
+            && self.job_id.as_deref().and_then(service::job).is_some_and(|r| r.config().get("task").and_then(|v| v.as_str()) == Some("translate"));
         self.update_suggestions();
     }
 
@@ -899,6 +904,7 @@ fn more_items(this: &MainWindow) -> Vec<MenuItem> {
             )
             .tip(tr("identify_speakers_tip")),
         );
+        if !rv.translated {
         items.push(
             MenuItem::new(
                 if rv.refined { tr("review_again") } else { tr("review_doubtful") },
@@ -910,6 +916,7 @@ fn more_items(this: &MainWindow) -> Vec<MenuItem> {
             )
             .tip(tr("review_doubtful_tip")),
         );
+        }
     }
     items.push(
         MenuItem::new(tr("edit_segment"), act(|this, w, cx| edit_current(this, w, cx)))

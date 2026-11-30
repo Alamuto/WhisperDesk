@@ -57,8 +57,21 @@ pub fn speed_estimate(model: &str) -> f64 {
     }
 }
 
-/// Modelos que não suportam a tarefa "translate".
+/// Modelos que não suportam a tarefa "translate" (o turbo foi treinado sem dados de tradução: devolve o
+/// texto no idioma original, às vezes truncado).
 pub const NO_TRANSLATE: &[&str] = &["large-v3-turbo"];
+
+/// Modelo que faz a tradução para inglês quando o escolhido não traduz. Na GPU, o large-v3 (a melhor
+/// tradução medida); na CPU, o medium, cerca de 1,6× mais rápido que o large-v3 e ainda aceitável.
+pub fn translation_model(model: &str, gpu: bool) -> &str {
+    if !NO_TRANSLATE.contains(&model) {
+        model
+    } else if gpu {
+        "large-v3"
+    } else {
+        "medium"
+    }
+}
 
 const REQUIRED_FILES: &[&str] = &["model.bin", "config.json", "tokenizer.json"];
 

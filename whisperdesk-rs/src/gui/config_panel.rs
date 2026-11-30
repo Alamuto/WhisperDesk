@@ -15,7 +15,7 @@ use super::widgets::*;
 use crate::app_core::gpu_monitor::is_cuda_available;
 use crate::config as app_config;
 use crate::paths;
-use crate::pipeline::models::{download_mb, estimate_vram_mb, is_model_ready, speed_estimate, MODEL_LIST, NO_TRANSLATE};
+use crate::pipeline::models::{download_mb, estimate_vram_mb, is_model_ready, speed_estimate, translation_model, MODEL_LIST, NO_TRANSLATE};
 use crate::tr;
 use crate::utils::i18n::tr;
 
@@ -193,11 +193,7 @@ impl ConfigPanel {
         }
     }
 
-    pub fn on_model_changed(&mut self) {
-        if NO_TRANSLATE.contains(&self.model.as_str()) && self.task == "translate" {
-            self.task = "transcribe".into();
-        }
-    }
+    pub fn on_model_changed(&mut self) {}
 
     /// (texto, habilitado, dica)
     pub fn start_state(&self) -> (String, bool, String) {
@@ -334,8 +330,7 @@ pub fn render(this: &mut MainWindow, cx: &mut Cx) -> AnyElement {
     let lang_combo = combo_box(ui, cx, "cfg#lang", &lang_text, en, "", open_combo("cfg#lang", language_items, 16));
     let lang_field = field(&tr("language"), lang_combo);
     // ---- tarefa
-    let task_dis: Vec<(String, String)> =
-        if no_tr { vec![("translate".into(), tr!("translate_unsupported", model = model))] } else { vec![] };
+    let task_dis: Vec<(String, String)> = vec![];
     let task_seg = segmented(
         ui,
         cx,
@@ -349,7 +344,15 @@ pub fn render(this: &mut MainWindow, cx: &mut Cx) -> AnyElement {
             cx.notify();
         }),
     );
-    let task_field = field(&tr("task"), task_seg);
+    let mut task_field = field(&tr("task"), task_seg);
+    if no_tr && task == "translate" {
+        let tm = translation_model(&model, device == "cuda" && cuda);
+        let mut msg = tr!("translate_uses_model", model = model, other = tm);
+        if !is_model_ready(&paths::models_dir(), tm) {
+            msg = format!("{msg} {}", tr!("model_needs_download", size = download_mb(tm)));
+        }
+        task_field = task_field.child(hint(msg));
+    }
     // ---- dispositivo
     let dev_dis: Vec<(String, String)> = if cuda { vec![] } else { vec![("cuda".into(), tr("gpu_cpu_mode"))] };
     let dev_seg = with_tip(
@@ -416,8 +419,8 @@ pub fn render(this: &mut MainWindow, cx: &mut Cx) -> AnyElement {
         "cfg#refine",
         &tr("refine"),
         &tr("refine_desc"),
-        refine,
-        en,
+        refine && task != "translate",
+        en && task != "translate",
         &tr("refine_tip"),
         act(|this, _w, cx| {
             this.config.refine = !this.config.refine;

@@ -31,7 +31,7 @@ use crate::app_core::gpu_monitor::{gpu_pack_needed, get_gpu_name, is_cuda_availa
 use crate::config as app_config;
 use crate::paths;
 use crate::pipeline::media::ProbeInfo;
-use crate::pipeline::models::NO_TRANSLATE;
+use crate::pipeline::models::translation_model;
 use crate::pipeline::service;
 use crate::pipeline::types::Segment;
 use crate::tr;
@@ -788,12 +788,19 @@ impl MainWindow {
     }
 
     fn fix_cfg(cfg: &mut Map<String, Value>) {
-        let model = cfg.get("model_size").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        if cfg.get("task").and_then(|v| v.as_str()) == Some("translate") && NO_TRANSLATE.contains(&model.as_str()) {
-            cfg.insert("task".into(), json!("transcribe"));
-        }
         if cfg.get("device").and_then(|v| v.as_str()) == Some("cuda") && !is_cuda_available() {
             cfg.insert("device".into(), json!("cpu"));
+        }
+        // o modelo escolhido continua salvo na configuração; só este trabalho usa um modelo que traduz
+        if cfg.get("task").and_then(|v| v.as_str()) == Some("translate") {
+            let model = cfg.get("model_size").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let gpu = cfg.get("device").and_then(|v| v.as_str()) == Some("cuda");
+            let tm = translation_model(&model, gpu).to_string();
+            if tm != model {
+                log::info!(target: "whisperdesk", "Tradução: {model} não traduz; usando {tm}");
+                cfg.insert("model_size".into(), json!(tm));
+            }
+            cfg.insert("refine".into(), json!(false));
         }
     }
 

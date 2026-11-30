@@ -569,7 +569,10 @@ fn run(j: &Journal, job_id: &str, models_dir: &Path, emit: &Emit, cancel: &Atomi
     let mut job = job_of(j, job_id)?;
     let cfg = job.config();
     let workdir = j.workdir(job_id);
-    let cfg_bool = |k: &str| cfg.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
+    // a revisão compara a transcrição com o próprio áudio: numa tradução quase todo trecho parece
+    // duvidoso (confiança naturalmente menor) e as "sugestões" seriam só outras traduções
+    let translating = cfg.get("task").and_then(|v| v.as_str()) == Some("translate");
+    let cfg_bool = |k: &str| cfg.get(k).and_then(|v| v.as_bool()).unwrap_or(false) && !(k == "refine" && translating);
 
     if job.state == "DONE" {
         let want_refine = cfg_bool("refine") && !job.refined;

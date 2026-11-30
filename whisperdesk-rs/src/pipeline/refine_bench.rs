@@ -65,6 +65,7 @@ fn refine_bench() {
     let repeat: usize = env("RB_REPEAT").and_then(|s| s.parse().ok()).unwrap_or(1);
     let truth: Vec<String> = toks(&truth_txt.repeat(repeat));
     let size = env("RB_MODEL").unwrap_or_else(|| "large-v3-turbo".into());
+    let task = env("RB_TASK").unwrap_or_else(|| "transcribe".into());
     let gpu = env("RB_DEVICE").map(|d| d != "cpu").unwrap_or(true);
     let emit: Emit = Arc::new(|k: &str, v: Value| {
         if k == "log" || k == "engine" || k == "degraded" {
@@ -79,10 +80,10 @@ fn refine_bench() {
     let audio = super::planner::read_wav(&wav, 0, i64::MAX).unwrap();
 
     // aquece (carrega o modelo) fora da medição
-    let _ = eng.transcribe(&audio[..16000 * 5], Some("pt"), "transcribe", None, &mut |_| {}, &cancel).unwrap();
+    let _ = eng.transcribe(&audio[..16000 * 5], Some("pt"), &task, None, &mut |_| {}, &cancel).unwrap();
 
     let t0 = Instant::now();
-    let (raw, _) = eng.transcribe(&audio, Some("pt"), "transcribe", None, &mut |_| {}, &cancel).unwrap();
+    let (raw, _) = eng.transcribe(&audio, Some("pt"), &task, None, &mut |_| {}, &cancel).unwrap();
     let t_trans = t0.elapsed().as_secs_f64();
     let segs = to_segments(&raw);
     let hyp0: Vec<String> = segs.iter().flat_map(|s| toks(&s.text)).collect();
@@ -90,7 +91,7 @@ fn refine_bench() {
     let suspects = refine::find_suspects(&segs).len();
 
     let t1 = Instant::now();
-    let (found, decodes) = run_refine(&mut eng, &segs, &wav, &cancel);
+    let (found, decodes) = run_refine(&mut eng, &segs, &wav, &cancel, &task);
     let t_ref = t1.elapsed().as_secs_f64();
 
     let mut fixed = segs.clone();
@@ -132,7 +133,7 @@ fn refine_bench() {
 }
 
 /// Revisão como no worker; devolve as sugestões e o número de decodificações em lote.
-fn run_refine(eng: &mut Engine, segs: &[Segment], wav: &std::path::Path, cancel: &AtomicBool) -> (Vec<refine::Found>, usize) {
+fn run_refine(eng: &mut Engine, segs: &[Segment], wav: &std::path::Path, cancel: &AtomicBool, task: &str) -> (Vec<refine::Found>, usize) {
     struct Counting<'a>(super::worker::EngineRefiner<'a>, usize);
     impl refine::RefineBackend for Counting<'_> {
         fn batch_size(&self) -> usize {
@@ -159,7 +160,7 @@ fn run_refine(eng: &mut Engine, segs: &[Segment], wav: &std::path::Path, cancel:
             self.0.recover(e)
         }
     }
-    let mut b = Counting(super::worker::EngineRefiner::new(eng, Some("pt".into()), "transcribe"), 0);
+    let mut b = Counting(super::worker::EngineRefiner::new(eng, Some("pt".into()), task), 0);
     let found = refine::refine_segments(segs, |_| false, wav, &mut b, |_| {}, cancel).unwrap();
     let n = b.1;
     (found, n)
