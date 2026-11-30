@@ -561,7 +561,9 @@ fn open_sym_source(path: &str, stream_index: Option<i64>, spec: PcmSpec) -> Resu
             skip_until = Some(seeked.required_ts);
         }
     }
-    let eff_rate = ((in_rate as f64) / spec.tempo.max(0.05)).round() as usize;
+    // sem FFmpeg a velocidade é por reamostragem (o tom muda): tratar a entrada como se tivesse taxa
+    // in_rate·tempo encurta a saída na proporção certa (1,5× → 2/3 da duração).
+    let eff_rate = ((in_rate as f64) * spec.tempo.max(0.05)).round() as usize;
     let rs = if eff_rate != spec.rate as usize {
         Some(
             rubato::FftFixedIn::<f32>::new(eff_rate, spec.rate as usize, 1024, 2, spec.channels)

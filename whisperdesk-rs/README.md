@@ -13,7 +13,7 @@ Seu áudio nunca sai do computador.
 ![CTranslate2](https://img.shields.io/badge/motor-CTranslate2-4B8BBE)
 ![CUDA 12](https://img.shields.io/badge/GPU-CUDA%2012-76B900?logo=nvidia&logoColor=white)
 ![Windows 10/11 x64](https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078D6?logo=windows)
-![Versão 2.2.1](https://img.shields.io/badge/vers%C3%A3o-2.2.1-7C5CFF)
+![Versão 2.2.2](https://img.shields.io/badge/vers%C3%A3o-2.2.2-7C5CFF)
 ![Licença MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-informational)
 
 **[⬇ Baixar para Windows (instalador ou portátil)](../../releases/latest)**
@@ -55,8 +55,11 @@ precisa de Python, Qt nem FFmpeg instalados.
 ## Recursos
 
 - **Arrastar e soltar** em qualquer ponto da janela, "Abrir com" e **instância única** que recebe novos arquivos.
-- **Áudio e vídeo**: decodificação nativa com Symphonia (WAV, MP3, FLAC, AAC/M4A, OGG/Vorbis, MP4…); para formatos
-  que ele não lê (Opus, AC-3, DTS, trilhas exóticas) usa o FFmpeg do sistema, se existir.
+- **Áudio e vídeo**: o pacote traz o FFmpeg (build LGPL), que lê praticamente qualquer formato (Opus, WhatsApp,
+  WMA, AVI, WebM, MKV com AC-3/DTS…) e muda a velocidade sem alterar o tom. Sem ele (ao compilar do código), a
+  decodificação nativa com Symphonia cobre WAV, MP3, FLAC, AAC/M4A, OGG/Vorbis e MP4.
+- **Saída de áudio robusta**: aceita qualquer formato de amostra do driver e acompanha a troca do dispositivo padrão
+  (fone conectado, HDMI, Bluetooth) sem reiniciar o app.
 - **Arquivos longos** divididos em blocos cortados nos silêncios (Silero VAD v6). Cada bloco concluído vai para um
   diário SQLite: dá para pausar, fechar o app ou sobreviver a uma queda e retomar do último bloco.
 - **Worker em processo separado**: um travamento do modelo nunca derruba a interface.

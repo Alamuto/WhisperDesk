@@ -31,6 +31,34 @@ Copy-Item vendor\onnxruntime\* $app
 Copy-Item assets\silero_vad_v6.onnx, assets\i18n.json "$app\assets"
 Copy-Item LICENSE, packaging\THIRD_PARTY_NOTICES.txt $app
 
+# FFmpeg LGPL (build fixada do BtbN, SHA-256 conferido): sem ele o app só lê WAV/MP3/FLAC/OGG Vorbis/AAC
+# pelo decodificador nativo (sem Opus, WMA, AVI, WebM, AC3) e a velocidade alterada muda o tom.
+# Fica em ffmpeg\ (o app procura ali), com as DLLs ao lado do ffmpeg.exe, separado do onnxruntime.
+$ffUrl = 'https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-29-12-41/ffmpeg-n9.1-7-gb19b76de55-win64-lgpl-shared-9.1.zip'
+$ffSha = '5f152750d3d12fe64f80c370be7b20846f5fb1f623e5fd114f3529fd21b31361'
+$ffDir = Join-Path $PSScriptRoot 'vendor\ffmpeg'
+$ffFiles = 'ffmpeg.exe', 'ffprobe.exe', 'avcodec-63.dll', 'avdevice-63.dll', 'avfilter-12.dll', 'avformat-63.dll',
+    'avutil-61.dll', 'swresample-7.dll', 'swscale-10.dll', 'LICENSE.txt'
+if (@($ffFiles | Where-Object { -not (Test-Path (Join-Path $ffDir $_)) }).Count -gt 0) {
+    $zip = Join-Path $env:TEMP 'whisperdesk-ffmpeg-lgpl.zip'
+    Write-Host "Baixando FFmpeg LGPL..."
+    Invoke-WebRequest $ffUrl -OutFile $zip -UseBasicParsing
+    $got = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+    if ($got -ne $ffSha) { Remove-Item $zip; throw "SHA-256 do FFmpeg não confere: $got" }
+    $tmp = Join-Path $env:TEMP 'whisperdesk-ffmpeg-x'
+    if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
+    Expand-Archive $zip $tmp
+    $root = Get-ChildItem $tmp -Directory | Select-Object -First 1
+    New-Item -ItemType Directory -Force $ffDir | Out-Null
+    foreach ($n in $ffFiles) {
+        $src = if ($n -eq 'LICENSE.txt') { Join-Path $root.FullName $n } else { Join-Path $root.FullName "bin\$n" }
+        Copy-Item $src $ffDir
+    }
+    Remove-Item -Recurse -Force $tmp, $zip
+}
+New-Item -ItemType Directory -Force "$app\ffmpeg" | Out-Null
+foreach ($n in $ffFiles) { Copy-Item (Join-Path $ffDir $n) "$app\ffmpeg" }
+
 # O onnxruntime.dll depende do runtime do Visual C++: vai junto (implantação local permitida pela licença
 # do Visual C++ Redistributable), para funcionar num Windows sem o pacote instalado.
 $vsAll = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -all -products * -property installationPath

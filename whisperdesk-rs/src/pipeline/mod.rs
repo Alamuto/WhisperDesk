@@ -56,3 +56,5 @@ pub fn ort_session(path: &std::path::Path, inter: usize, intra: usize) -> anyhow
 }
 #[cfg(test)]
 mod refine_bench;
+#[cfg(test)]
+mod media_bench;

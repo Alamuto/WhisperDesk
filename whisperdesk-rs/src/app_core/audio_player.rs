@@ -71,6 +71,9 @@ pub struct AudioPlayer {
     state: PlayState,
     decoder: Option<Decoder>,
     error: Option<String>,
+    /// nome do dispositivo aberto e sinal de falha vindo do callback de erro do cpal
+    device: String,
+    broken: Arc<AtomicBool>,
 }
 
 impl Default for AudioPlayer {
@@ -103,6 +106,8 @@ impl AudioPlayer {
             state: PlayState::Stopped,
             decoder: None,
             error: None,
+            device: String::new(),
+            broken: Arc::new(AtomicBool::new(false)),
         };
         if let Err(e) = p.open_output() {
             log::warn!(target: "whisperdesk", "Saída de áudio indisponível: {e}");
@@ -111,40 +116,65 @@ impl AudioPlayer {
         p
     }
 
+    /// Abre (ou reabre) a saída no dispositivo padrão atual. Aceita qualquer formato de amostra que o
+    /// driver anuncie (alguns drivers Intel/Realtek misturam em PCM de 32 bits, não em float).
     fn open_output(&mut self) -> anyhow::Result<()> {
+        self.stream = None;
         let host = cpal::default_host();
         let dev = host.default_output_device().ok_or_else(|| anyhow::anyhow!("nenhum dispositivo de saída"))?;
+        let name = dev.name().unwrap_or_default();
         let cfg = dev.default_output_config()?;
         self.rate = cfg.sample_rate().0;
         let dev_ch = cfg.channels() as usize;
         self.channels = 2;
-        let sh = self.shared.clone();
         let stream_cfg: cpal::StreamConfig = cfg.clone().into();
-        let err_fn = |e| log::warn!(target: "whisperdesk", "cpal: {e}");
+        let broken = Arc::new(AtomicBool::new(false));
+        use cpal::SampleFormat as F;
         let stream = match cfg.sample_format() {
-            cpal::SampleFormat::F32 => dev.build_output_stream(
-                &stream_cfg,
-                move |out: &mut [f32], _| fill(&sh, out, dev_ch, |v| v),
-                err_fn,
-                None,
-            )?,
-            cpal::SampleFormat::I16 => dev.build_output_stream(
-                &stream_cfg,
-                move |out: &mut [i16], _| fill(&sh, out, dev_ch, |v| (v.clamp(-1.0, 1.0) * 32767.0) as i16),
-                err_fn,
-                None,
-            )?,
-            cpal::SampleFormat::U16 => dev.build_output_stream(
-                &stream_cfg,
-                move |out: &mut [u16], _| fill(&sh, out, dev_ch, |v| ((v.clamp(-1.0, 1.0) * 32767.0) as i32 + 32768) as u16),
-                err_fn,
-                None,
-            )?,
+            F::F32 => build::<f32>(&dev, &stream_cfg, &self.shared, dev_ch, &broken)?,
+            F::F64 => build::<f64>(&dev, &stream_cfg, &self.shared, dev_ch, &broken)?,
+            F::I8 => build::<i8>(&dev, &stream_cfg, &self.shared, dev_ch, &broken)?,
+            F::I16 => build::<i16>(&dev, &stream_cfg, &self.shared, dev_ch, &broken)?,
+            F::I32 => build::<i32>(&dev, &stream_cfg, &self.shared, dev_ch, &broken)?,
+            F::I64 => build::<i64>(&dev, &stream_cfg, &self.shared, dev_ch, &broken)?,
+            F::U8 => build::<u8>(&dev, &stream_cfg, &self.shared, dev_ch, &broken)?,
+            F::U16 => build::<u16>(&dev, &stream_cfg, &self.shared, dev_ch, &broken)?,
+            F::U32 => build::<u32>(&dev, &stream_cfg, &self.shared, dev_ch, &broken)?,
+            F::U64 => build::<u64>(&dev, &stream_cfg, &self.shared, dev_ch, &broken)?,
             f => anyhow::bail!("formato de saída não suportado: {f:?}"),
         };
         stream.play()?;
+        log::info!(
+            target: "whisperdesk",
+            "Saída de áudio: {name} · {} Hz · {dev_ch} canais · {:?}",
+            self.rate,
+            cfg.sample_format()
+        );
         self.stream = Some(stream);
+        self.device = name;
+        self.broken = broken;
         Ok(())
+    }
+
+    /// Garante uma saída válida: reabre se o stream falhou (dispositivo removido) ou se o dispositivo
+    /// padrão do Windows mudou (fone conectado depois de abrir o app). Retorna true se reabriu.
+    fn ensure_output(&mut self, check_default: bool) -> bool {
+        let mut need = self.stream.is_none() || self.broken.load(Ordering::Relaxed);
+        if !need && check_default {
+            let cur = cpal::default_host().default_output_device().and_then(|d| d.name().ok());
+            need = cur.is_some_and(|n| n != self.device);
+        }
+        if !need {
+            return false;
+        }
+        match self.open_output() {
+            Ok(()) => true,
+            Err(e) => {
+                log::warn!(target: "whisperdesk", "Saída de áudio indisponível: {e}");
+                self.error = Some(format!("Audio error: {e}"));
+                false
+            }
+        }
     }
 
     /// Carrega um arquivo de áudio/vídeo para reprodução.
@@ -227,6 +257,11 @@ impl AudioPlayer {
         if self.filepath.is_empty() {
             return;
         }
+        let pos = self.position();
+        if self.ensure_output(true) && self.decoder.is_some() {
+            // a taxa do novo dispositivo pode ser outra: recomeça a decodificação no mesmo ponto
+            self.restart_decoder(pos);
+        }
         let finished = self.shared.finished.load(Ordering::Relaxed);
         if self.decoder.is_none() || finished {
             let start = if self.state == PlayState::Paused && !finished { self.position() } else { 0.0 };
@@ -293,6 +328,15 @@ impl AudioPlayer {
 
     /// Estado atual; detecta o fim da mídia (vira "stopped", como o QMediaPlayer).
     pub fn state(&mut self) -> PlayState {
+        if self.state == PlayState::Playing && self.broken.load(Ordering::Relaxed) {
+            let pos = self.position();
+            if self.ensure_output(false) {
+                self.restart_decoder(pos);
+                self.shared.playing.store(true, Ordering::Relaxed);
+            } else {
+                self.pause();
+            }
+        }
         if self.state == PlayState::Playing && self.shared.finished.load(Ordering::Relaxed) {
             self.shared.playing.store(false, Ordering::Relaxed);
             self.decoder = None;
@@ -347,6 +391,26 @@ impl AudioPlayer {
     pub fn take_error(&mut self) -> Option<String> {
         self.error.take()
     }
+}
+
+fn build<T: cpal::SizedSample + cpal::FromSample<f32> + Send + 'static>(
+    dev: &cpal::Device,
+    cfg: &cpal::StreamConfig,
+    sh: &Arc<Shared>,
+    dev_ch: usize,
+    broken: &Arc<AtomicBool>,
+) -> anyhow::Result<cpal::Stream> {
+    let sh = sh.clone();
+    let br = broken.clone();
+    Ok(dev.build_output_stream(
+        cfg,
+        move |out: &mut [T], _| fill(&sh, out, dev_ch, |v| T::from_sample(v.clamp(-1.0, 1.0))),
+        move |e| {
+            log::warn!(target: "whisperdesk", "cpal: {e}");
+            br.store(true, Ordering::Relaxed);
+        },
+        None,
+    )?)
 }
 
 fn fill<T: Copy>(sh: &Shared, out: &mut [T], dev_ch: usize, conv: impl Fn(f32) -> T) {

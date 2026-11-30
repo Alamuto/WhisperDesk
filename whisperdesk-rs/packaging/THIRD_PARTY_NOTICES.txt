@@ -1,4 +1,4 @@
-WhisperDesk 2.2.0 - Avisos de terceiros / Third-party notices
+WhisperDesk (Rust) - Avisos de terceiros / Third-party notices
 =============================================================
 
 O WhisperDesk distribui os componentes abaixo. Cada um continua sob a sua
@@ -7,37 +7,34 @@ própria licença; os textos completos estão nos links indicados.
 WhisperDesk ships the components below. Each remains under its own license.
 
 -------------------------------------------------------------------------------
-FFmpeg 9.0 (bibliotecas libav*, incluídas na wheel do PyAV 19.0.2)  -  GNU GPL v3 / LGPL
-  Os builds do PyAV incluem codificadores GPL (x264, x265); o conjunto é GPL v3.
-  The PyAV wheels bundle GPL encoders (x264, x265); the combination is GPL v3.
-  Código-fonte / source: https://github.com/FFmpeg/FFmpeg  -  https://github.com/PyAV-Org/pyav-ffmpeg
-  As bibliotecas são DLLs/.so separadas (av.libs) e podem ser substituídas.
+FFmpeg 9.1 (pasta ffmpeg\: ffmpeg.exe, ffprobe.exe e as DLLs libav*)  -  GNU LGPL v3
+  Build "lgpl-shared" do BtbN/FFmpeg-Builds, sem componentes GPL nem não livres.
+  LGPL build from BtbN/FFmpeg-Builds, no GPL or non-free components.
+  Texto da licença / license text: ffmpeg\LICENSE.txt
+  Código-fonte / source: https://github.com/FFmpeg/FFmpeg (tag n9.1)
+    https://github.com/BtbN/FFmpeg-Builds (scripts de build / build scripts)
+  O FFmpeg roda como programa separado e as DLLs podem ser substituídas pelo
+  usuário. FFmpeg runs as a separate program; its DLLs are user-replaceable.
 
-Qt 6 / PySide6 6.12  -  GNU LGPL v3
-  https://www.qt.io/  -  https://code.qt.io/  -  https://www.gnu.org/licenses/lgpl-3.0.html
-  As bibliotecas Qt estão como DLLs separadas em _internal\PySide6 e podem ser
-  substituídas pelo usuário. Qt libraries are shipped as replaceable DLLs.
-
-CTranslate2 4.8.5  -  MIT  -  https://github.com/OpenNMT/CTranslate2
-faster-whisper 1.2.1  -  MIT  -  https://github.com/SYSTRAN/faster-whisper
+CTranslate2 (via ct2rs)  -  MIT  -  https://github.com/OpenNMT/CTranslate2
+faster-whisper (algoritmos portados)  -  MIT  -  https://github.com/SYSTRAN/faster-whisper
 OpenAI Whisper (pesos dos modelos, baixados sob demanda)  -  MIT
   https://github.com/openai/whisper
 Silero VAD  -  MIT  -  https://github.com/snakers4/silero-vad
 WeSpeaker ResNet34 (modelo de voz, baixado sob demanda)  -  Apache 2.0
   https://github.com/wenet-e2e/wespeaker
-ONNX Runtime 1.31  -  MIT  -  https://github.com/microsoft/onnxruntime
-Hugging Face Hub / tokenizers  -  Apache 2.0  -  https://github.com/huggingface
-NumPy  -  BSD-3-Clause  -  https://numpy.org/
-soundfile / libsndfile  -  BSD-3-Clause / LGPL 2.1  -  https://github.com/bastibe/python-soundfile
-PyAV  -  BSD-3-Clause  -  https://github.com/PyAV-Org/PyAV
-nvidia-ml-py (NVML bindings)  -  BSD-3-Clause
-Python 3.12  -  PSF License  -  https://docs.python.org/3/license.html
-PyInstaller bootloader  -  GPL 2 com exceção de bootloader  -  https://pyinstaller.org/
+ONNX Runtime  -  MIT  -  https://github.com/microsoft/onnxruntime
+gpui (Zed Industries)  -  Apache 2.0  -  https://github.com/zed-industries/zed
+Hugging Face tokenizers  -  Apache 2.0  -  https://github.com/huggingface/tokenizers
+Symphonia  -  MPL 2.0  -  https://github.com/pdeljanov/Symphonia
+cpal, rubato, rustfft, hound, rusqlite/SQLite e demais crates Rust  -  MIT / Apache 2.0
+  (SQLite: domínio público)
+Microsoft Visual C++ Runtime (msvcp140*.dll, vcruntime140*.dll)
+  Redistribuível conforme a licença do Visual Studio / Visual C++ Redistributable.
 
-NVIDIA CUDA components (cuBLAS, cuBLASLt; cuDNN no Linux)
+NVIDIA CUDA components (cuBLAS, cuBLASLt)
   NÃO são distribuídos com o WhisperDesk. Quando o usuário aceita, o app baixa as
   wheels oficiais da NVIDIA no PyPI (versões e SHA-256 fixados) e extrai só as
   bibliotecas necessárias. Not shipped: downloaded on demand from NVIDIA's PyPI wheels.
-  Licença: NVIDIA CUDA Toolkit EULA / cuDNN SLA. Copyright NVIDIA Corporation.
+  Licença: NVIDIA CUDA Toolkit EULA. Copyright NVIDIA Corporation.
   https://docs.nvidia.com/cuda/eula/index.html
-  https://docs.nvidia.com/deeplearning/cudnn/latest/reference/eula.html
