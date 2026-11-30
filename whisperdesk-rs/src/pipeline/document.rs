@@ -242,7 +242,7 @@ mod tests {
         let row = super::super::service::history(1).into_iter().next().expect("histórico vazio");
         for fmt in ["md", "docx"] {
             let p = dir.join(format!("export.{fmt}"));
-            super::super::service::export(&row.id, fmt, &p, None).unwrap();
+            super::super::service::export(&row.id, fmt, &p, None, Default::default()).unwrap();
             println!("EXPORTED {} {} bytes", p.display(), std::fs::metadata(&p).unwrap().len());
         }
     }

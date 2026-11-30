@@ -13,7 +13,7 @@ use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 
 use crate::config as app_config;
-use crate::pipeline::exporters::EXPORT_FORMATS;
+use crate::pipeline::exporters::{SubtitleLayout, EXPORT_FORMATS};
 use crate::pipeline::worker::Emit;
 use crate::pipeline::{media, service, vocabulary};
 use crate::tr;
@@ -108,6 +108,19 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             "--stream" => {
                 let s = value(&mut it, "--stream")?;
                 a.stream = Some(s.parse().map_err(|_| tr!("cli_bad_value", option = "--stream", value = s, known = "0, 1, 2…"))?);
+            }
+            "--max-line" => {
+                let v = value(&mut it, "--max-line")?;
+                let r = SubtitleLayout::LINE_RANGE;
+                let n = v.parse::<usize>().ok().filter(|n| r.contains(n));
+                let n = n.ok_or_else(|| tr!("cli_bad_value", option = "--max-line", value = v, known = format!("{}–{}", r.start(), r.end())))?;
+                set(&mut a, SubtitleLayout::KEY_MAX_LINE, json!(n));
+            }
+            "--lines" => {
+                let v = value(&mut it, "--lines")?;
+                let n = v.parse::<usize>().ok().filter(|n| (1..=2).contains(n));
+                let n = n.ok_or_else(|| tr!("cli_bad_value", option = "--lines", value = v, known = "1, 2"))?;
+                set(&mut a, SubtitleLayout::KEY_LINES, json!(n));
             }
             "--force" => a.force = true,
             other if other.starts_with('-') => return Err(tr!("cli_unknown_option", option = other)),
@@ -346,11 +359,12 @@ fn run(args: &Args) -> anyhow::Result<i32> {
             return Ok(EXIT_PAUSED);
         }
     }
+    let layout = SubtitleLayout::from_config(&cfg);
     for (fmt, path) in &outputs {
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir)?;
         }
-        service::export(&jid, fmt, path, None)?;
+        service::export(&jid, fmt, path, None, layout)?;
         println!("{}", path.display());
     }
     Ok(EXIT_OK)
@@ -427,6 +441,10 @@ mod tests {
         assert!(parse(&argv(&["--transcribe", "a.wav", "--bogus"])).is_err());
         assert!(parse(&argv(&["--transcribe", "a.wav", "--stream", "x"])).is_err());
         assert!(parse(&argv(&["--transcribe", "a.wav", "--out"])).is_err());
+        assert!(parse(&argv(&["--transcribe", "a.wav", "--max-line", "200"])).is_err());
+        assert!(parse(&argv(&["--transcribe", "a.wav", "--lines", "3"])).is_err());
+        let a = parse(&argv(&["a.wav", "--max-line", "32", "--lines", "1"])).unwrap();
+        assert_eq!(SubtitleLayout::from_config(&a.overrides), SubtitleLayout { max_line: 32, max_lines: 1 });
         assert!(parse(&argv(&["--help"])).unwrap().help);
     }
 

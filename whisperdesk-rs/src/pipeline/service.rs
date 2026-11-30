@@ -8,7 +8,7 @@ use parking_lot::{Mutex, MutexGuard};
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Map, Value};
 
-use super::exporters::export_segments;
+use super::exporters::{export_segments, SubtitleLayout};
 use super::journal::{file_fingerprint, job_id_for, realign_words, JobRow, Journal, ACTIVE_STATES};
 use super::pyjson;
 use super::types::{SegKey, Segment, Word};
@@ -181,7 +181,7 @@ pub fn discard_job(job_id: &str) -> Result<()> {
     journal().delete_job(job_id)
 }
 
-pub fn export(job_id: &str, fmt: &str, path: &Path, segments: Option<&[Segment]>) -> Result<()> {
+pub fn export(job_id: &str, fmt: &str, path: &Path, segments: Option<&[Segment]>, layout: SubtitleLayout) -> Result<()> {
     let j = journal();
     let row = j.job(job_id)?.ok_or_else(|| anyhow!("Job inexistente."))?;
     let owned;
@@ -211,7 +211,7 @@ pub fn export(job_id: &str, fmt: &str, path: &Path, segments: Option<&[Segment]>
         "generator": "WhisperDesk",
         "warnings": j.warnings(job_id),
     });
-    export_segments(segs, fmt, path, meta.as_object())
+    export_segments(segs, fmt, path, meta.as_object(), layout)
 }
 
 // ---------------------------------------------------------------------------

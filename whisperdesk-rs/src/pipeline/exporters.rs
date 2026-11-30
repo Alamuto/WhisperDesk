@@ -8,12 +8,44 @@ use serde_json::{json, Map, Value};
 use super::segmenter::{ends_with_any, CLAUSE_END, SENTENCE_END};
 use super::types::Segment;
 
-const MAX_LINE: usize = 42;
 const MAX_DUR_MS: i64 = 7000;
 const MIN_DUR_MS: i64 = 833;
 const MAX_CPS: f64 = 20.0;
 const MIN_GAP_MS: i64 = 80;
 const PAUSE_SPLIT_MS: i64 = 700;
+
+/// Formato das legendas (SRT/VTT): caracteres por linha e linhas por legenda.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SubtitleLayout {
+    pub max_line: usize,
+    pub max_lines: usize,
+}
+
+impl Default for SubtitleLayout {
+    /// O padrão de legendagem de TV e streaming: até 2 linhas de 42 caracteres.
+    fn default() -> Self {
+        Self { max_line: 42, max_lines: 2 }
+    }
+}
+
+impl SubtitleLayout {
+    /// Vídeo vertical (Reels, Shorts, TikTok): uma linha curta, que cabe na tela estreita.
+    pub const VERTICAL: Self = Self { max_line: 30, max_lines: 1 };
+    pub const KEY_MAX_LINE: &'static str = "subtitle_max_line";
+    pub const KEY_LINES: &'static str = "subtitle_lines";
+    pub const LINE_RANGE: std::ops::RangeInclusive<usize> = 16..=80;
+
+    pub fn new(max_line: usize, max_lines: usize) -> Self {
+        Self { max_line: max_line.clamp(*Self::LINE_RANGE.start(), *Self::LINE_RANGE.end()), max_lines: max_lines.clamp(1, 2) }
+    }
+
+    /// Da configuração; o que faltar ou vier inválido fica no padrão.
+    pub fn from_config(cfg: &Map<String, Value>) -> Self {
+        let d = Self::default();
+        let get = |k: &str, def: usize| cfg.get(k).and_then(|v| v.as_u64()).map(|v| v as usize).unwrap_or(def);
+        Self::new(get(Self::KEY_MAX_LINE, d.max_line), get(Self::KEY_LINES, d.max_lines))
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Cue {
@@ -60,10 +92,14 @@ pub fn fmt_short(ms: i64) -> String {
     }
 }
 
-/// Quebra em até 2 linhas de ≤ MAX_LINE sem partir palavras; None se impossível.
-fn wrap(text: &str) -> Option<Vec<String>> {
-    if clen(text) <= MAX_LINE {
+/// Quebra em até `max_lines` linhas de ≤ `max_line` sem partir palavras; None se impossível.
+fn wrap(text: &str, lay: SubtitleLayout) -> Option<Vec<String>> {
+    let max_line = lay.max_line;
+    if clen(text) <= max_line {
         return Some(vec![text.to_string()]);
+    }
+    if lay.max_lines < 2 {
+        return None;
     }
     let words: Vec<&str> = text.split_whitespace().collect();
     let mut best: Option<Vec<String>> = None;
@@ -74,7 +110,7 @@ fn wrap(text: &str) -> Option<Vec<String>> {
         let a = words[..i].join(" ");
         let b = words[i..].join(" ");
         let (la, lb) = (clen(&a), clen(&b));
-        if la > MAX_LINE || lb > MAX_LINE {
+        if la > max_line || lb > max_line {
             continue;
         }
         let mut score = (la as i64 - lb as i64).abs();
@@ -93,21 +129,21 @@ fn wrap(text: &str) -> Option<Vec<String>> {
     best
 }
 
-/// Último recurso (uma única "palavra" > 84 caracteres, ex.: URL): quebra por largura.
-fn hard_wrap(text: &str) -> Vec<String> {
+/// Último recurso (uma única "palavra" maior que a legenda, ex.: URL): quebra por largura.
+fn hard_wrap(text: &str, max_line: usize) -> Vec<String> {
     let mut lines = Vec::new();
     let mut cur = String::new();
     for w in text.split_whitespace() {
         let mut w: Vec<char> = w.chars().collect();
-        while w.len() > MAX_LINE {
+        while w.len() > max_line {
             if !cur.is_empty() {
                 lines.push(std::mem::take(&mut cur));
             }
-            lines.push(w[..MAX_LINE].iter().collect());
-            w = w[MAX_LINE..].to_vec();
+            lines.push(w[..max_line].iter().collect());
+            w = w[max_line..].to_vec();
         }
         let ws: String = w.iter().collect();
-        if !cur.is_empty() && clen(&cur) + 1 + ws.chars().count() > MAX_LINE {
+        if !cur.is_empty() && clen(&cur) + 1 + ws.chars().count() > max_line {
             lines.push(std::mem::replace(&mut cur, ws));
         } else {
             cur = format!("{cur} {ws}").trim().to_string();
@@ -127,18 +163,19 @@ fn text_of(ws: &[FlatWord]) -> String {
     ws.iter().map(|w| w.word.as_str()).collect::<String>().trim().to_string()
 }
 
-pub fn build_cues<I: IntoIterator<Item = FlatWord>>(words: I) -> Vec<Cue> {
+pub fn build_cues<I: IntoIterator<Item = FlatWord>>(words: I, lay: SubtitleLayout) -> Vec<Cue> {
     let mut cues: Vec<Cue> = Vec::new();
     let mut cur: Vec<FlatWord> = Vec::new();
+    let max_line = lay.max_line;
 
-    fn flush(cur: &mut Vec<FlatWord>, cues: &mut Vec<Cue>) {
+    let flush = |cur: &mut Vec<FlatWord>, cues: &mut Vec<Cue>| {
         if !cur.is_empty() {
             let t = text_of(cur);
-            let lines = wrap(&t).unwrap_or_else(|| hard_wrap(&t));
+            let lines = wrap(&t, lay).unwrap_or_else(|| hard_wrap(&t, max_line));
             cues.push(Cue { start_ms: cur[0].start_ms, end_ms: cur.last().unwrap().end_ms, lines, speaker: cur[0].speaker.clone() });
             cur.clear();
         }
-    }
+    };
 
     for w in words {
         if w.word.trim().is_empty() {
@@ -151,11 +188,11 @@ pub fn build_cues<I: IntoIterator<Item = FlatWord>>(words: I) -> Vec<Cue> {
             cand_text.push_str(&w.word);
             let cand_text = cand_text.trim().to_string();
             let dur = w.end_ms - cur[0].start_ms;
-            let too_long = dur > MAX_DUR_MS || wrap(&cand_text).is_none();
+            let too_long = dur > MAX_DUR_MS || wrap(&cand_text, lay).is_none();
             let cl = clen(&cand_text);
-            let too_fast = dur > 0 && cl as f64 / (dur as f64 / 1000.0) > MAX_CPS * 1.5 && cl > MAX_LINE;
+            let too_fast = dur > 0 && cl as f64 / (dur as f64 / 1000.0) > MAX_CPS * 1.5 && cl > max_line;
             let speaker_change = w.speaker != last.speaker;
-            let sentence_break = ends_with_any(last.word.trim_end(), SENTENCE_END) && clen(&text_of(&cur)) as f64 >= MAX_LINE as f64 * 0.6;
+            let sentence_break = ends_with_any(last.word.trim_end(), SENTENCE_END) && clen(&text_of(&cur)) as f64 >= max_line as f64 * 0.6;
             if gap >= PAUSE_SPLIT_MS || too_long || too_fast || speaker_change || sentence_break {
                 flush(&mut cur, &mut cues);
             }
@@ -350,14 +387,20 @@ pub fn words_flat(segments: &[Segment]) -> Vec<FlatWord> {
 }
 
 /// segments em ordem temporal.
-pub fn export_segments(segments: &[Segment], fmt: &str, path: &Path, metadata: Option<&Map<String, Value>>) -> anyhow::Result<()> {
+pub fn export_segments(
+    segments: &[Segment],
+    fmt: &str,
+    path: &Path,
+    metadata: Option<&Map<String, Value>>,
+    layout: SubtitleLayout,
+) -> anyhow::Result<()> {
     match fmt {
         "srt" => {
-            let cues = build_cues(words_flat(segments));
+            let cues = build_cues(words_flat(segments), layout);
             atomic_write(path, |f| f.write_all(to_srt(&cues).as_bytes()))?;
         }
         "vtt" => {
-            let cues = build_cues(words_flat(segments));
+            let cues = build_cues(words_flat(segments), layout);
             atomic_write(path, |f| f.write_all(to_vtt(&cues).as_bytes()))?;
         }
         "txt" => atomic_write(path, |f| f.write_all(to_txt(segments, false).as_bytes()))?,
@@ -401,8 +444,50 @@ mod tests {
     #[test]
     fn wraps_two_lines() {
         let t = "este é um texto razoavelmente comprido para caber em duas linhas de legenda";
-        let lines = wrap(t).unwrap();
+        let lay = SubtitleLayout::default();
+        let lines = wrap(t, lay).unwrap();
         assert_eq!(lines.len(), 2);
-        assert!(lines.iter().all(|l| l.chars().count() <= MAX_LINE));
+        assert!(lines.iter().all(|l| l.chars().count() <= lay.max_line));
+        assert!(wrap(t, SubtitleLayout::VERTICAL).is_none());
+    }
+
+    fn words(text: &str, ms_per_word: i64) -> Vec<FlatWord> {
+        text.split_whitespace()
+            .enumerate()
+            .map(|(i, w)| FlatWord { start_ms: i as i64 * ms_per_word, end_ms: (i as i64 + 1) * ms_per_word - 20, word: format!(" {w}"), speaker: None })
+            .collect()
+    }
+
+    #[test]
+    fn layout_limits_every_cue() {
+        let text = "Hoje vamos falar sobre o orçamento da obra, sobre a estação de tratamento e sobre a parceria com a prefeitura, que foi assinada no mês passado depois de muita conversa.";
+        for lay in [SubtitleLayout::default(), SubtitleLayout::VERTICAL, SubtitleLayout::new(20, 2)] {
+            let cues = build_cues(words(text, 300), lay);
+            assert!(!cues.is_empty());
+            for c in &cues {
+                assert!(c.lines.len() <= lay.max_lines, "{lay:?}: {:?}", c.lines);
+                assert!(c.lines.iter().all(|l| l.chars().count() <= lay.max_line), "{lay:?}: {:?}", c.lines);
+            }
+            let joined: Vec<String> = cues.iter().map(|c| c.lines.join(" ")).collect();
+            assert_eq!(joined.join(" "), text, "nenhuma palavra se perde");
+        }
+        assert!(build_cues(words(text, 300), SubtitleLayout::VERTICAL).len() > build_cues(words(text, 300), SubtitleLayout::default()).len());
+    }
+
+    #[test]
+    fn layout_from_config_clamps() {
+        let cfg = json!({"subtitle_max_line": 5, "subtitle_lines": 9}).as_object().unwrap().clone();
+        assert_eq!(SubtitleLayout::from_config(&cfg), SubtitleLayout { max_line: 16, max_lines: 2 });
+        let cfg = json!({"subtitle_max_line": "x"}).as_object().unwrap().clone();
+        assert_eq!(SubtitleLayout::from_config(&cfg), SubtitleLayout::default());
+        assert_eq!(SubtitleLayout::from_config(&Map::new()), SubtitleLayout::default());
+    }
+
+    #[test]
+    fn long_url_is_hard_wrapped() {
+        let url = "https://example.com/um/caminho/muito/comprido/que/nao/cabe/em/linha/nenhuma";
+        let lines = hard_wrap(url, 30);
+        assert!(lines.iter().all(|l| l.chars().count() <= 30));
+        assert_eq!(lines.concat(), url);
     }
 }

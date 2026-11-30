@@ -20,7 +20,7 @@ use super::text_input::{InputEvent, TextInput};
 use super::theme::{alpha, mono_font, t};
 use super::widgets::*;
 use crate::config as app_config;
-use crate::pipeline::exporters::{fmt_short, to_txt, EXPORT_FORMATS};
+use crate::pipeline::exporters::{fmt_short, to_txt, SubtitleLayout, EXPORT_FORMATS};
 use crate::pipeline::refine::changed_tokens;
 use crate::pipeline::service;
 use crate::pipeline::types::Segment;
@@ -847,7 +847,7 @@ pub fn export(this: &mut MainWindow, fmt: &'static str, cx: &mut Cx) {
             path = PathBuf::from(s);
         }
         let _ = weak.update(cx, |this, cx| {
-            if let Err(e) = service::export(&jid, fmt, &path, None) {
+            if let Err(e) = service::export(&jid, fmt, &path, None, SubtitleLayout::from_config(&app_config::load())) {
                 this.show_message(&tr("export_error"), &format!("{e}"), cx);
                 return;
             }
@@ -863,13 +863,35 @@ pub fn export(this: &mut MainWindow, fmt: &'static str, cx: &mut Cx) {
 }
 
 pub fn export_items() -> Vec<MenuItem> {
-    EXPORT_FORMATS
+    let mut items: Vec<MenuItem> = EXPORT_FORMATS
         .iter()
         .map(|&(key, label, _)| {
             let k = format!("fmt_{key}");
             let t = tr(&k);
             let text = if t != k { t } else { label.to_string() };
             MenuItem::new(text, act(move |this, _w, cx| export(this, key, cx)))
+        })
+        .collect();
+    items.push(MenuItem::sep());
+    items.push(MenuItem::sub(tr("subtitle_layout"), subtitle_layout_items()));
+    items
+}
+
+/// Predefinições do formato das legendas (SRT/VTT); a escolha fica salva na configuração.
+fn subtitle_layout_items() -> Vec<MenuItem> {
+    let current = SubtitleLayout::from_config(&app_config::load());
+    [(SubtitleLayout::default(), "subtitle_standard"), (SubtitleLayout::VERTICAL, "subtitle_vertical")]
+        .into_iter()
+        .map(|(lay, key)| {
+            MenuItem::new(
+                tr(key),
+                act(move |_this, _w, _cx| {
+                    app_config::set_value(SubtitleLayout::KEY_MAX_LINE, serde_json::json!(lay.max_line));
+                    app_config::set_value(SubtitleLayout::KEY_LINES, serde_json::json!(lay.max_lines));
+                }),
+            )
+            .checked(current == lay)
+            .tip(tr(&format!("{key}_tip")))
         })
         .collect()
 }
