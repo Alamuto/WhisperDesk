@@ -1,6 +1,6 @@
 [package]
 name = "whisperdesk"
-version = "2.2.4"
+version = "2.2.5"
 edition = "2021"
 description = "WhisperDesk: transcrição de áudio e vídeo 100% local (Rust + gpui)"
 license = "MIT"
@@ -21,7 +21,10 @@ cuda = ["ct2rs-sys/cuda", "ct2rs-sys/cuda-dynamic-loading"]
 # o manifesto do Windows vem de packaging/WhisperDesk.manifest (build.rs)
 gpui = { version = "0.2.2", default-features = false, features = ["font-kit", "wayland", "x11"] }
 unicode-bidi = "0.3.18"
-ct2rs-sys = { version = "0.11.3", default-features = false, features = ["ruy"] }
+# CPU: oneDNN (com o OpenMP do Visual C++, vcomp140.dll) faz as multiplicações em int8 e float32; o Ruy fica
+# para os outros tipos. Medido num Ryzen 9 7950X3D, áudio de 60 s em int8 com 16 threads: large-v3-turbo de
+# 2,57x para 3,35x o tempo real e medium de 1,59x para 2,41x, com o texto idêntico.
+ct2rs-sys = { version = "0.11.3", default-features = false, features = ["ruy", "dnnl", "openmp-runtime-comp"] }
 flate2 = "1"
 tokenizers = { version = "0.22", default-features = false, features = ["onig"] }
 ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "load-dynamic"] }

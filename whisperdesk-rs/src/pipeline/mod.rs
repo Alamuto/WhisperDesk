@@ -60,3 +60,5 @@ mod refine_bench;
 mod media_bench;
 #[cfg(test)]
 mod translate_bench;
+#[cfg(test)]
+mod cpu_bench;

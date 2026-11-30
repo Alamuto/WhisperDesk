@@ -1462,6 +1462,7 @@ dependencies = [
  "cmake",
  "cxx",
  "cxx-build",
+ "onednn-src",
  "walkdir",
 ]
 
@@ -4288,6 +4289,15 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+
+[[package]]
+name = "onednn-src"
+version = "0.1.24"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2bf4c94ee8046399659a2205d7730b6e3b282aa31984a3a7e3c4c473f47a1ac4"
+dependencies = [
+ "cmake",
+]
 
 [[package]]
 name = "onig"
@@ -7361,7 +7371,7 @@ dependencies = [
 
 [[package]]
 name = "whisperdesk"
-version = "2.2.4"
+version = "2.2.5"
 dependencies = [
  "anyhow",
  "chrono",

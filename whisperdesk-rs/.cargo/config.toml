@@ -1,3 +1,7 @@
 # O CTranslate2 (ct2rs-sys) é compilado com o CRT estático (/MT): todo o resto precisa acompanhar.
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
+
+# Toolchain do CMake que alinha o oneDNN e as demais dependências C++ ao CRT estático (ver o arquivo).
+[env]
+CMAKE_TOOLCHAIN_FILE_x86_64-pc-windows-msvc = { value = "cmake/msvc-static-crt.cmake", relative = true }

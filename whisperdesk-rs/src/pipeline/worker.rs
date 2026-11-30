@@ -62,6 +62,23 @@ fn cancelled() -> anyhow::Error {
     anyhow!(CANCELLED)
 }
 
+// ----------------------------------------------------------------------------- CPU
+/// Threads do CTranslate2 na CPU: `WD_CPU_THREADS` (para medições) ou o padrão de [`default_cpu_threads`].
+pub fn cpu_threads() -> usize {
+    if let Some(n) = std::env::var("WD_CPU_THREADS").ok().and_then(|v| v.parse::<usize>().ok()).filter(|&n| n > 0) {
+        return n;
+    }
+    default_cpu_threads(num_cpus::get_physical(), num_cpus::get())
+}
+
+/// Um thread por núcleo físico, até 16. Medido num Ryzen 9 7950X3D (16 núcleos, 32 threads), áudio de
+/// 60 s em int8: o SMT não ajuda e passar dos núcleos físicos piora (medium: 1,59x com 16 threads e
+/// 1,20x com 30). Se a contagem de núcleos físicos falhar (0), usa a metade dos lógicos.
+pub fn default_cpu_threads(physical: usize, logical: usize) -> usize {
+    let n = if physical > 0 { physical } else { logical / 2 };
+    n.clamp(1, 16)
+}
+
 // ----------------------------------------------------------------------------- GPU
 pub fn free_vram_mb() -> Option<i64> {
     let nvml = nvml_wrapper::Nvml::init().ok()?;
@@ -243,7 +260,7 @@ impl Engine {
         self.unload();
         (self.emit)("log", json!(format!("Carregando modelo {} em {}/{}…", self.model_size, s.device, s.compute)));
         let t0 = Instant::now();
-        let threads = if s.device == "cpu" { num_cpus::get().saturating_sub(2).max(1) } else { 0 };
+        let threads = if s.device == "cpu" { cpu_threads() } else { 0 };
         self.model = Some(WhisperModel::load(&self.model_path, s.device, s.compute, threads)?);
         self.loaded_key = Some(key);
         (self.emit)(
@@ -976,5 +993,21 @@ fn diarize_stage(
             emit("warning", json!(msg));
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::default_cpu_threads;
+
+    #[test]
+    fn cpu_threads_follow_physical_cores() {
+        assert_eq!(default_cpu_threads(16, 32), 16);
+        assert_eq!(default_cpu_threads(4, 8), 4);
+        assert_eq!(default_cpu_threads(6, 6), 6);
+        assert_eq!(default_cpu_threads(64, 128), 16);
+        assert_eq!(default_cpu_threads(0, 8), 4);
+        assert_eq!(default_cpu_threads(0, 1), 1);
+        assert_eq!(default_cpu_threads(1, 1), 1);
     }
 }

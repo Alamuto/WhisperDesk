@@ -30,6 +30,7 @@ Copy-Item target\release\WhisperDesk.exe $app
 Copy-Item vendor\onnxruntime\* $app
 Copy-Item assets\silero_vad_v6.onnx, assets\i18n.json "$app\assets"
 Copy-Item LICENSE, packaging\THIRD_PARTY_NOTICES.txt $app
+Copy-Item packaging\licenses $app -Recurse
 
 # FFmpeg LGPL (build fixada do BtbN, SHA-256 conferido): sem ele o app só lê WAV/MP3/FLAC/OGG Vorbis/AAC
 # pelo decodificador nativo (sem Opus, WMA, AVI, WebM, AC3) e a velocidade alterada muda o tom.
@@ -70,6 +71,11 @@ if (-not $crt) { throw "Microsoft.VC14x.CRT não encontrado nas Build Tools" }
 foreach ($n in 'msvcp140.dll', 'msvcp140_1.dll', 'vcruntime140.dll', 'vcruntime140_1.dll') {
     Copy-Item (Join-Path $crt.FullName $n) $app
 }
+# O OpenMP do Visual C++ (vcomp140.dll), usado pelo oneDNN e pelo CTranslate2 na CPU: sem ele o
+# WhisperDesk.exe nem abre. Vem da mesma versão do redistribuível que o CRT acima.
+$omp = Join-Path (Split-Path $crt.FullName) ($crt.Name -replace '\.CRT$', '.OpenMP')
+if (-not (Test-Path "$omp\vcomp140.dll")) { throw "vcomp140.dll não encontrado em $omp" }
+Copy-Item "$omp\vcomp140.dll" $app
 
 Compress-Archive -Path $app -DestinationPath "$dist\WhisperDesk-rs-$version-portable-x64.zip" -CompressionLevel Optimal
 

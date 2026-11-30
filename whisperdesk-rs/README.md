@@ -13,7 +13,7 @@ Seu áudio nunca sai do computador.
 ![CTranslate2](https://img.shields.io/badge/motor-CTranslate2-4B8BBE)
 ![CUDA 12](https://img.shields.io/badge/GPU-CUDA%2012-76B900?logo=nvidia&logoColor=white)
 ![Windows 10/11 x64](https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078D6?logo=windows)
-![Versão 2.2.4](https://img.shields.io/badge/vers%C3%A3o-2.2.4-7C5CFF)
+![Versão 2.2.5](https://img.shields.io/badge/vers%C3%A3o-2.2.5-7C5CFF)
 [![CI](https://github.com/Alamuto/whisperdesk-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/Alamuto/whisperdesk-rs/actions/workflows/ci.yml)
 ![Licença MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-informational)
 
@@ -111,6 +111,9 @@ bibliotecas cuBLAS (~527 MB, uma única vez) e passa a transcrever na GPU, em fl
 memória de vídeo. Numa RTX 4070 SUPER, 20 minutos de áudio levam cerca de 14 s com o `large-v3-turbo`. Sem placa
 NVIDIA, tudo roda na CPU, sem download extra.
 
+Na CPU, as multiplicações de matrizes usam o oneDNN, com um thread por núcleo físico (até 16). Num Ryzen 9 7950X3D,
+1 minuto de áudio em int8 leva cerca de 18 s com o `large-v3-turbo` e 25 s com o `medium`.
+
 ## Compilar
 
 ### Pré-requisitos (Windows)
@@ -156,6 +159,9 @@ Com o [Inno Setup 6](https://jrsoftware.org/isinfo.php) instalado (`winget insta
 Compila com CUDA (use `-CpuOnly` para um build só de CPU) e gera em `dist\` a pasta do app, o `.zip` portátil e o
 instalador.
 
+O oneDNN e as demais dependências C++ são compilados pelo cargo com o CRT estático, por meio do toolchain do CMake em
+[`cmake/msvc-static-crt.cmake`](cmake/msvc-static-crt.cmake) (definido em `.cargo/config.toml`).
+
 ### Testes
 
 ```powershell
@@ -169,8 +175,8 @@ Numa tag `v*` igual à versão do `Cargo.toml`, ele instala o CUDA Toolkit, roda
 o zip portátil e o `SHA256SUMS.txt` ao release da tag, criando-o como rascunho se ainda não existir:
 
 ```powershell
-git tag v2.2.4
-git push origin v2.2.4
+git tag v2.2.5
+git push origin v2.2.5
 ```
 
 O FFmpeg usado pelo pacote vem do pré-release [`deps-ffmpeg-9.1`](../../releases/tag/deps-ffmpeg-9.1), uma cópia fixa
