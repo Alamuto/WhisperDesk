@@ -353,6 +353,27 @@ pub fn set_segment_speaker(job_id: &str, key: SegKey, speaker: Option<&str>) {
     let _ = journal().set_segment_speaker(job_id, key, speaker);
 }
 
+// ---------------------------------------------------------------------------
+// Desfazer/refazer
+
+pub use super::journal::SegSnapshot;
+
+pub fn snapshot(job_id: &str, keys: &[SegKey]) -> Vec<SegSnapshot> {
+    journal().snapshot_segments(job_id, keys).unwrap_or_default()
+}
+
+pub fn restore_snapshots(job_id: &str, snaps: &[SegSnapshot]) -> Result<()> {
+    journal().restore_snapshots(job_id, snaps)
+}
+
+pub fn speaker_keys(job_id: &str, speaker: &str) -> Vec<SegKey> {
+    journal().speaker_keys(job_id, speaker).unwrap_or_default()
+}
+
+pub fn pending_suggestion_keys(job_id: &str) -> Vec<SegKey> {
+    journal().suggestions(job_id).map(|m| m.into_keys().collect()).unwrap_or_default()
+}
+
 pub fn is_diarized(job_id: &str) -> bool {
     job(job_id).map(|r| r.diarized).unwrap_or(false)
 }

@@ -166,7 +166,20 @@ pub struct ResultView {
     refined: bool,
     /// resultado de uma tradução: sem "revisar trechos duvidosos"
     translated: bool,
+    /// edições da transcrição aberta, para Ctrl+Z / Ctrl+Y
+    undo: Vec<UndoStep>,
+    redo: Vec<UndoStep>,
 }
+
+/// Uma edição desfazível: o estado dos trechos afetados antes e depois.
+struct UndoStep {
+    job_id: String,
+    before: Vec<service::SegSnapshot>,
+    after: Vec<service::SegSnapshot>,
+}
+
+/// Edições lembradas por transcrição aberta.
+const UNDO_LIMIT: usize = 100;
 
 fn norm_ws(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -217,6 +230,8 @@ impl ResultView {
             list_focused: false,
             refined: false,
             translated: false,
+            undo: Vec::new(),
+            redo: Vec::new(),
         }
     }
 
@@ -367,6 +382,7 @@ impl ResultView {
 
     pub fn show_job(&mut self, job_id: &str, segments: Vec<Segment>, ui: &mut super::anim::Ui, fade_suggestions: bool) {
         self.job_id = Some(job_id.to_string());
+        self.clear_undo();
         self.live = false;
         let has_sugg = segments.iter().any(|s| s.suggestion.is_some());
         self.set_segments(segments);
@@ -392,6 +408,7 @@ impl ResultView {
 
     pub fn clear(&mut self) {
         self.job_id = None;
+        self.clear_undo();
         self.live = false;
         self.partial.clear();
         self.set_segments(Vec::new());
@@ -558,6 +575,44 @@ impl ResultView {
         self.list.scroll_to(top);
     }
 
+    // ------------------------------------------------------------------ desfazer
+    fn clear_undo(&mut self) {
+        self.undo.clear();
+        self.redo.clear();
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.editable && !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.editable && !self.redo.is_empty()
+    }
+
+    /// Estado dos trechos antes de uma edição; passe o resultado para `record` depois dela.
+    fn before(&self, keys: &[crate::pipeline::types::SegKey]) -> Option<(String, Vec<service::SegSnapshot>)> {
+        let jid = self.job_id.clone()?;
+        Some((jid.clone(), service::snapshot(&jid, keys)))
+    }
+
+    /// Guarda a edição, se ela mudou alguma coisa; uma edição nova invalida o que dava para refazer.
+    fn record(&mut self, before: Option<(String, Vec<service::SegSnapshot>)>) {
+        let Some((job_id, before)) = before else { return };
+        if before.is_empty() || self.job_id.as_deref() != Some(job_id.as_str()) {
+            return;
+        }
+        let keys: Vec<_> = before.iter().map(|s| s.key).collect();
+        let after = service::snapshot(&job_id, &keys);
+        if after == before {
+            return;
+        }
+        self.undo.push(UndoStep { job_id, before, after });
+        if self.undo.len() > UNDO_LIMIT {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+
     fn selected_rows(&self) -> Vec<usize> {
         self.selected.iter().copied().collect()
     }
@@ -680,8 +735,10 @@ fn commit_edit(this: &mut MainWindow, cx: &mut Cx) {
         return;
     }
     let Some(jid) = this.result.job_id.clone() else { return };
+    let before = this.result.before(&[seg.raw.key]);
     match service::edit_segment(&jid, seg.raw.key, &text) {
         Ok(new) => {
+            this.result.record(before);
             this.result.replace_row(row, new);
             relayout(this);
             toast(this, tr("segment_saved"), "success", 2500, cx);
@@ -700,7 +757,9 @@ fn relayout(this: &mut MainWindow) {
 fn restore_row(this: &mut MainWindow, row: usize, cx: &mut Cx) {
     let Some(jid) = this.result.job_id.clone() else { return };
     let key = this.result.segs[row].raw.key;
+    let before = this.result.before(&[key]);
     if let Ok(Some(new)) = service::restore_segment(&jid, key) {
+        this.result.record(before);
         this.result.replace_row(row, new);
         relayout(this);
         toast(this, tr("segment_restored"), "info", 2500, cx);
@@ -713,9 +772,11 @@ fn resolve_row(this: &mut MainWindow, row: usize, accept: bool, cx: &mut Cx) {
         return;
     }
     let key = this.result.segs[row].raw.key;
+    let before = this.result.before(&[key]);
     let r = if accept { service::accept_suggestion(&jid, key) } else { service::reject_suggestion(&jid, key) };
     match r {
         Ok(Some(new)) => {
+            this.result.record(before);
             this.result.replace_row(row, new);
             relayout(this);
             if accept {
@@ -730,7 +791,9 @@ fn resolve_row(this: &mut MainWindow, row: usize, accept: bool, cx: &mut Cx) {
 
 pub fn accept_all_suggestions(this: &mut MainWindow, cx: &mut Cx) {
     let Some(jid) = this.result.job_id.clone() else { return };
+    let before = this.result.before(&service::pending_suggestion_keys(&jid));
     let n = service::accept_all_suggestions(&jid);
+    this.result.record(before);
     this.result.reload_rows();
     if n > 0 {
         toast(this, tr!("suggestions_accepted_all", count = n), "success", 2500, cx);
@@ -739,7 +802,9 @@ pub fn accept_all_suggestions(this: &mut MainWindow, cx: &mut Cx) {
 
 pub fn reject_all_suggestions(this: &mut MainWindow, cx: &mut Cx) {
     let Some(jid) = this.result.job_id.clone() else { return };
+    let before = this.result.before(&service::pending_suggestion_keys(&jid));
     let n = service::reject_all_suggestions(&jid);
+    this.result.record(before);
     this.result.reload_rows();
     if n > 0 {
         toast(this, tr!("suggestions_kept_all", count = n), "info", 2500, cx);
@@ -762,7 +827,9 @@ fn rename_speaker(this: &mut MainWindow, old: String, window: &mut Window, cx: &
                 return;
             }
             let Some(jid) = this.result.job_id.clone() else { return };
+            let before = this.result.before(&service::speaker_keys(&jid, &old2));
             service::rename_speaker(&jid, &old2, &new);
+            this.result.record(before);
             let segs = Rc::make_mut(&mut this.result.segs);
             for s in segs.iter_mut() {
                 if s.speaker.as_deref() == Some(old2.as_str()) {
@@ -785,7 +852,10 @@ fn rename_speaker(this: &mut MainWindow, old: String, window: &mut Window, cx: &
 fn set_speaker(this: &mut MainWindow, name: Option<String>, cx: &mut Cx) {
     let Some(jid) = this.result.job_id.clone() else { return };
     let mut changed = 0;
-    for row in this.result.target_rows() {
+    let rows = this.result.target_rows();
+    let keys: Vec<_> = rows.iter().filter_map(|&r| this.result.segs.get(r)).map(|s| s.raw.key).collect();
+    let before = this.result.before(&keys);
+    for row in rows {
         let seg = &this.result.segs[row];
         if seg.speaker == name {
             continue;
@@ -797,9 +867,49 @@ fn set_speaker(this: &mut MainWindow, name: Option<String>, cx: &mut Cx) {
         changed += 1;
     }
     if changed > 0 {
+        this.result.record(before);
         let n = this.result.segs.len();
         this.result.list.reset(n);
         relayout(this);
+    }
+    cx.notify();
+}
+
+/// Ctrl+Z (`redo` = false) e Ctrl+Y: volta os trechos ao estado guardado e recarrega a lista.
+pub fn undo_redo(this: &mut MainWindow, redo: bool, cx: &mut Cx) {
+    if !this.result.editable || this.result.editing.is_some() {
+        return;
+    }
+    let rv = &mut this.result;
+    let Some(step) = (if redo { rv.redo.pop() } else { rv.undo.pop() }) else {
+        return;
+    };
+    if rv.job_id.as_deref() != Some(step.job_id.as_str()) {
+        rv.clear_undo();
+        return;
+    }
+    let snaps = if redo { &step.after } else { &step.before };
+    match service::restore_snapshots(&step.job_id, snaps) {
+        Ok(()) => {
+            // o trecho afetado fica à vista e marcado
+            let first = snaps.iter().map(|s| s.key).collect::<Vec<_>>();
+            rv.reload_rows();
+            rv.rebuild_speakers();
+            if let Some(row) = rv.segs.iter().position(|s| first.contains(&s.raw.key)) {
+                rv.scroll_center(row);
+                rv.set_current(row);
+            }
+            if redo {
+                rv.undo.push(step);
+            } else {
+                rv.redo.push(step);
+            }
+            toast(this, tr(if redo { "edit_redone" } else { "edit_undone" }), "info", 2000, cx);
+        }
+        Err(e) => {
+            rv.clear_undo();
+            toast(this, format!("{}: {e}", tr("edit_failed")), "error", 5000, cx);
+        }
     }
     cx.notify();
 }
@@ -955,6 +1065,17 @@ fn more_items(this: &MainWindow) -> Vec<MenuItem> {
         MenuItem::new(tr("edit_segment"), act(|this, w, cx| edit_current(this, w, cx)))
             .shortcut("F2")
             .enabled(rv.editable),
+    );
+    items.push(
+        MenuItem::new(tr("undo_edit"), act(|this, _w, cx| undo_redo(this, false, cx)))
+            .icon("undo")
+            .shortcut("Ctrl+Z")
+            .enabled(rv.can_undo()),
+    );
+    items.push(
+        MenuItem::new(tr("redo_edit"), act(|this, _w, cx| undo_redo(this, true, cx)))
+            .shortcut("Ctrl+Y")
+            .enabled(rv.can_redo()),
     );
     items.push(MenuItem::sep());
     items.push(

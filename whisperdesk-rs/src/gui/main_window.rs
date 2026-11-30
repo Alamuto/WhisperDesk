@@ -46,7 +46,7 @@ const LOG_H: f32 = 230.;
 actions!(
     whisperdesk,
     [OpenFiles, ToggleMic, StartJob, ExportMenu, ToggleHistory, ToggleLog, PlayPause, SeekBack, SeekFwd, EscapeKey,
-     EditCurrent, CopyText, FindText]
+     EditCurrent, CopyText, FindText, UndoEdit, RedoEdit]
 );
 
 pub fn bind_keys(cx: &mut App) {
@@ -65,6 +65,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("f2", EditCurrent, c),
         KeyBinding::new("secondary-c", CopyText, c),
         KeyBinding::new("secondary-f", FindText, c),
+        KeyBinding::new("secondary-z", UndoEdit, c),
+        KeyBinding::new("secondary-y", RedoEdit, c),
+        KeyBinding::new("secondary-shift-z", RedoEdit, c),
     ]);
 }
 
@@ -2251,6 +2254,20 @@ impl Render for MainWindow {
                     return;
                 }
                 result_view::copy_text(this, cx);
+            }))
+            .on_action(cx.listener(|this, _: &UndoEdit, w, cx| {
+                if this.input_focused(w, cx) || this.page != "work" {
+                    cx.propagate();
+                    return;
+                }
+                result_view::undo_redo(this, false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RedoEdit, w, cx| {
+                if this.input_focused(w, cx) || this.page != "work" {
+                    cx.propagate();
+                    return;
+                }
+                result_view::undo_redo(this, true, cx);
             }))
             .on_action(cx.listener(|this, _: &FindText, w, cx| {
                 if this.page == "work" {

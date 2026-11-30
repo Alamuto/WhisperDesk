@@ -942,6 +942,69 @@ impl Journal {
     pub fn segment_words(&self, job_id: &str, key: SegKey) -> Result<Vec<Word>> {
         load_words(&self.conn, job_id, key.0, key.1)
     }
+
+    // ---------- desfazer/refazer ----------
+    /// Estado editável dos trechos `keys` (os que não existem ficam de fora).
+    pub fn snapshot_segments(&self, job_id: &str, keys: &[SegKey]) -> Result<Vec<SegSnapshot>> {
+        let mut out = Vec::with_capacity(keys.len());
+        let mut st = self.conn.prepare(
+            "SELECT s.text, s.orig_text, s.orig_words, s.speaker, g.status FROM segment s \
+             LEFT JOIN suggestion g ON g.job_id = s.job_id AND g.chunk_idx = s.chunk_idx AND g.seq = s.seq \
+             WHERE s.job_id=? AND s.chunk_idx=? AND s.seq=?",
+        )?;
+        for &key in keys {
+            let row = st
+                .query_row(params![job_id, key.0, key.1], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                })
+                .optional()?;
+            if let Some((text, orig_text, orig_words, speaker, suggestion)) = row {
+                let words = load_words(&self.conn, job_id, key.0, key.1)?;
+                out.push(SegSnapshot { key, text, words, orig_text, orig_words, speaker, suggestion });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Volta os trechos ao estado de um `snapshot_segments`, numa transação só.
+    pub fn restore_snapshots(&self, job_id: &str, snaps: &[SegSnapshot]) -> Result<()> {
+        self.tx(|c| {
+            for s in snaps {
+                let (ci, sq) = s.key;
+                replace_words(c, job_id, ci, sq, &s.text, &s.words)?;
+                c.execute(
+                    "UPDATE segment SET orig_text=?, orig_words=?, speaker=? WHERE job_id=? AND chunk_idx=? AND seq=?",
+                    params![s.orig_text, s.orig_words, s.speaker, job_id, ci, sq],
+                )?;
+                if let Some(status) = &s.suggestion {
+                    c.execute(
+                        "UPDATE suggestion SET status=? WHERE job_id=? AND chunk_idx=? AND seq=?",
+                        params![status, job_id, ci, sq],
+                    )?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    pub fn speaker_keys(&self, job_id: &str, speaker: &str) -> Result<Vec<SegKey>> {
+        let mut st = self.conn.prepare("SELECT chunk_idx, seq FROM segment WHERE job_id=? AND speaker=?")?;
+        let rows = st.query_map(params![job_id, speaker], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+}
+
+/// O que uma edição pode mudar num trecho: texto, palavras, original preservado, falante e a sugestão.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SegSnapshot {
+    pub key: SegKey,
+    pub text: String,
+    pub words: Vec<Word>,
+    pub orig_text: Option<String>,
+    pub orig_words: Option<String>,
+    pub speaker: Option<String>,
+    /// status da sugestão do trecho, se houver uma
+    pub suggestion: Option<String>,
 }
 
 fn load_words(c: &Connection, job_id: &str, ci: i64, sq: i64) -> Result<Vec<Word>> {
@@ -1088,6 +1151,50 @@ mod tests {
         assert!(j.segments_with_words("j1").unwrap()[0].edited);
         assert!(j.restore_segment("j1", (0, 0)).unwrap());
         assert_eq!(j.segments_with_words("j1").unwrap()[0].text, "oi");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn snapshots_undo_and_redo_edits() {
+        let dir = std::env::temp_dir().join(format!("wd-test-{}", uuid::Uuid::new_v4().simple()));
+        let j = Journal::open(&dir.join("journal.db")).unwrap();
+        j.upsert_job("j1", "C:/x/a.wav", "fp", &Map::new(), 0, Some(1.0)).unwrap();
+        j.insert_plan("j1", &[ChunkPlan { idx: 0, start: 0, end: 16000, pad_left: 0, pad_right: 0, forced: false }]).unwrap();
+        let w = |t: &str, a, b| super::super::types::RawWord { start_ms: a, end_ms: b, word: format!(" {t}"), prob: 0.4 };
+        let segs = [
+            WorkSegment { start_ms: 0, end_ms: 900, text: "oi gente".into(), words: vec![w("oi", 0, 400), w("gente", 400, 900)], ..Default::default() },
+            WorkSegment { start_ms: 1000, end_ms: 1900, text: "tudo bem".into(), words: vec![w("tudo", 1000, 1400), w("bem", 1400, 1900)], ..Default::default() },
+        ];
+        j.commit_chunk("j1", 0, &segs, &ChunkMeta::default()).unwrap();
+        j.conn
+            .execute(
+                "INSERT INTO suggestion (job_id, chunk_idx, seq, text, words, created_at) VALUES ('j1', 0, 1, 'tudo bom', '[]', 0)",
+                [],
+            )
+            .unwrap();
+        let keys = [(0, 0), (0, 1), (9, 9)];
+        let before = j.snapshot_segments("j1", &keys).unwrap();
+        assert_eq!(before.len(), 2, "trecho inexistente fica de fora");
+        assert_eq!(before[1].suggestion.as_deref(), Some("pending"));
+
+        // edição à mão (rejeita a sugestão), aceitar sugestão e trocar falante
+        let words0 = j.segment_words("j1", (0, 0)).unwrap();
+        j.edit_segment("j1", (0, 0), "olá gente", &realign_words(&words0, "olá gente", 0, 900), false).unwrap();
+        assert!(j.resolve_suggestion("j1", (0, 1), true).unwrap());
+        j.set_segment_speaker("j1", (0, 0), Some("Ana")).unwrap();
+        let after = j.snapshot_segments("j1", &keys).unwrap();
+        assert_ne!(after, before);
+        assert_eq!(j.speaker_keys("j1", "Ana").unwrap(), [(0, 0)]);
+
+        j.restore_snapshots("j1", &before).unwrap();
+        assert_eq!(j.snapshot_segments("j1", &keys).unwrap(), before, "desfazer volta tudo");
+        assert_eq!(j.suggestions("j1").unwrap().len(), 1, "a sugestão volta a ficar pendente");
+        assert!(!j.segments_with_words("j1").unwrap()[0].edited);
+
+        j.restore_snapshots("j1", &after).unwrap();
+        assert_eq!(j.snapshot_segments("j1", &keys).unwrap(), after, "refazer reaplica");
+        assert_eq!(j.segments_with_words("j1").unwrap()[1].text, "tudo bom");
+        drop(j);
         let _ = std::fs::remove_dir_all(dir);
     }
 }
