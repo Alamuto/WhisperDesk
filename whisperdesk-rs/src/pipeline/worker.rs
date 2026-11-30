@@ -138,6 +138,8 @@ pub struct Engine {
     beam: usize,
     vad: bool,
     temperatures: Vec<f64>,
+    /// Vocabulário do usuário ([`super::vocabulary`]).
+    hotwords: Option<String>,
     pub ladder: Vec<Rung>,
     pub rung: usize,
     model: Option<WhisperModel>,
@@ -165,6 +167,7 @@ impl Engine {
             beam,
             vad,
             temperatures: temps,
+            hotwords: super::vocabulary::hotwords(cfg),
             ladder: Vec::new(),
             rung: 0,
             model: None,
@@ -304,6 +307,7 @@ impl Engine {
             log_prob_threshold: Some(-1.0),
             no_speech_threshold: Some(0.6),
             initial_prompt: prompt.map(String::from),
+            hotwords: self.hotwords.clone(),
             ..Default::default()
         }
     }
@@ -924,7 +928,8 @@ fn refine_stage(
             .or_else(|| j.job(job_id).ok().flatten().and_then(|x| x.detected_language));
         let task = cfg.get("task").and_then(|v| v.as_str()).unwrap_or("transcribe").to_string();
         let mut backend = EngineRefiner::new(eng, language, &task);
-        refine::refine_job(j, job_id, wav, &mut backend, throttled(emit, "refine_progress"), cancel)
+        let vocab = super::vocabulary::hotwords(&cfg);
+        refine::refine_job(j, job_id, wav, &mut backend, vocab.as_deref(), throttled(emit, "refine_progress"), cancel)
     })();
     if let Some(mut e) = own {
         e.close();

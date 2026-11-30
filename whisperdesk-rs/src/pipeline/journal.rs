@@ -170,6 +170,11 @@ pub fn job_id_for(fingerprint: &str, config: &Map<String, Value>) -> String {
         relevant.insert((*k).into(), config.get(*k).cloned().unwrap_or(Value::Null));
     }
     relevant.insert("engine_version".into(), Value::String(ENGINE_VERSION.into()));
+    // O vocabulário muda o texto, então outro vocabulário é outro job. Só entra quando preenchido, para que
+    // os jobs sem vocabulário (todos os anteriores a ele) mantenham o mesmo id e continuem retomáveis.
+    if let Some(v) = super::vocabulary::hotwords(config) {
+        relevant.insert(super::vocabulary::KEY.into(), Value::String(v));
+    }
     let payload = format!("{fingerprint}{}", pyjson::dumps(&Value::Object(relevant), true));
     let digest = hex::encode(Sha256::digest(payload.as_bytes()));
     digest[..24].to_string()
@@ -1034,6 +1039,24 @@ impl Drop for Heartbeat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vocabulary_changes_job_id_only_when_filled() {
+        let cfg = |v: Option<Value>| {
+            let mut m = serde_json::json!({"model_size": "small", "language": "pt"}).as_object().unwrap().clone();
+            if let Some(v) = v {
+                m.insert("vocabulary".into(), v);
+            }
+            m
+        };
+        let base = job_id_for("fp", &cfg(None));
+        // id fixo de antes do vocabulário: os jobs antigos continuam retomáveis
+        assert_eq!(base, job_id_for("fp", &cfg(Some(Value::Null))));
+        assert_eq!(base, job_id_for("fp", &cfg(Some(Value::String("  , ".into())))));
+        let a = job_id_for("fp", &cfg(Some(Value::String("Kubernetes, gRPC".into()))));
+        assert_ne!(base, a);
+        assert_eq!(a, job_id_for("fp", &cfg(Some(Value::String(" Kubernetes ;gRPC\n".into())))));
+    }
 
     #[test]
     fn realign_same_count_keeps_times() {

@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+pub mod cli;
 pub mod config;
 pub mod app_core;
 pub mod gpu_pack;
@@ -18,6 +19,9 @@ fn main() {
     let argv: Vec<String> = std::env::args().collect();
     if let Some(job) = arg_value(&argv, "--worker") {
         std::process::exit(pipeline::worker::main_worker(&job));
+    }
+    if argv.iter().any(|a| a == "--transcribe") {
+        std::process::exit(cli::main(&argv[1..]));
     }
     if let Some(job) = arg_value(&argv, "--live") {
         std::process::exit(pipeline::live_worker::main_live(&job));

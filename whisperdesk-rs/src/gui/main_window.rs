@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{Focusable, 
-    actions, div, point, prelude::*, px, relative, AnyElement, App, DragMoveEvent, ExternalPaths, FocusHandle,
+    actions, div, point, prelude::*, px, relative, AnyElement, App, DragMoveEvent, Entity, ExternalPaths, FocusHandle,
     FontWeight, KeyBinding, MouseButton, ScrollHandle, SharedString, Window,
 };
 use serde_json::{json, Map, Value};
@@ -24,6 +24,7 @@ use super::player::{self, Player};
 use super::progress::{self, format_duration, LogPanel, ProgressArea};
 use super::queue::{self, QueueList};
 use super::result_view::{self, ResultView};
+use super::text_input::TextInput;
 use super::theme::{self, alpha, t, ui_font};
 use super::widgets::*;
 use crate::app_core::audio_player::PlayState;
@@ -32,7 +33,6 @@ use crate::app_core::gpu_monitor::{gpu_pack_needed, get_gpu_name, is_cuda_availa
 use crate::config as app_config;
 use crate::paths;
 use crate::pipeline::media::ProbeInfo;
-use crate::pipeline::models::translation_model;
 use crate::pipeline::service;
 use crate::pipeline::types::Segment;
 use crate::tr;
@@ -164,6 +164,8 @@ pub struct MainWindow {
     pub dialogs: Vec<super::dialog::Dialog>,
     pub dialog_seq: u64,
     pub config: ConfigPanel,
+    /// Campo do vocabulário no painel de configurações.
+    pub vocab: Entity<TextInput>,
     pub player: Player,
     pub result: ResultView,
     pub dropzone: DropZone,
@@ -181,7 +183,7 @@ pub struct MainWindow {
     /// Toast "procurando nova versão" da verificação manual, fechado quando ela termina.
     update_toast: Option<u64>,
     gpu_dl: Option<(u64, u64)>,
-    focus: FocusHandle,
+    pub focus: FocusHandle,
     side_scroll: ScrollHandle,
 
     toasts: Vec<ToastSlot>,
@@ -240,13 +242,16 @@ impl MainWindow {
         })
         .detach();
 
+        let config = ConfigPanel::new();
+        let vocab = config_panel::vocabulary_input(window, cx, &config.vocabulary);
         let now = Instant::now();
         Self {
             ui: Ui::new(),
             menu: None,
             dialogs: Vec::new(),
             dialog_seq: 0,
-            config: ConfigPanel::new(),
+            config,
+            vocab,
             player: Player::new(),
             result,
             dropzone: DropZone::new(),
@@ -746,6 +751,8 @@ impl MainWindow {
         let r1 = row.clone();
         let resume = act(move |this, _w, cx| {
             this.config.apply_config(&r1.config());
+            let v = this.config.vocabulary.clone();
+            this.vocab.update(cx, |i, cx| i.set_text(v, cx));
             this.pending_resume = Some((r1.id.clone(), norm_path(&r1.src_path)));
             this.dropzone.load_file(&r1.src_path, Some(r1.audio_stream));
             cx.notify();
@@ -881,20 +888,7 @@ impl MainWindow {
     }
 
     fn fix_cfg(cfg: &mut Map<String, Value>) {
-        if cfg.get("device").and_then(|v| v.as_str()) == Some("cuda") && !is_cuda_available() {
-            cfg.insert("device".into(), json!("cpu"));
-        }
-        // o modelo escolhido continua salvo na configuração; só este trabalho usa um modelo que traduz
-        if cfg.get("task").and_then(|v| v.as_str()) == Some("translate") {
-            let model = cfg.get("model_size").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let gpu = cfg.get("device").and_then(|v| v.as_str()) == Some("cuda");
-            let tm = translation_model(&model, gpu).to_string();
-            if tm != model {
-                log::info!(target: "whisperdesk", "Tradução: {model} não traduz; usando {tm}");
-                cfg.insert("model_size".into(), json!(tm));
-            }
-            cfg.insert("refine".into(), json!(false));
-        }
+        service::fix_job_config(cfg, is_cuda_available());
     }
 
     fn on_start_transcription(&mut self, mut cfg: Map<String, Value>, _window: &mut Window, cx: &mut Cx) {
@@ -1788,11 +1782,11 @@ impl MainWindow {
         )
     }
 
-    fn render_sidebar(&mut self, cx: &mut Cx) -> AnyElement {
+    fn render_sidebar(&mut self, window: &Window, cx: &mut Cx) -> AnyElement {
         let th = t();
         let dz = dropzone::render(self, cx);
         let q = queue::render(self, cx);
-        let cfgp = config_panel::render(self, cx);
+        let cfgp = config_panel::render(self, window, cx);
         let inner = div()
             .w(px(SIDEBAR_W - 1.))
             .flex()
@@ -2136,7 +2130,7 @@ impl Render for MainWindow {
         }
 
         let header = self.render_header(cx);
-        let sidebar = self.render_sidebar(cx);
+        let sidebar = self.render_sidebar(window, cx);
 
         // área de conteúdo
         let page = self.page;

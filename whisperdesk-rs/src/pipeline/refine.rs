@@ -128,6 +128,16 @@ const STRIP: &[char] = &['.', ',', ';', ':', '!', '?', '…', '"', '\'', '(', ')
 
 /// Vocabulário que a conversa já fixou com confiança: nomes próprios e termos longos recorrentes.
 pub fn glossary(segs: &[Segment], limit: usize) -> Option<String> {
+    let terms = glossary_terms(segs, limit);
+    if terms.is_empty() {
+        None
+    } else {
+        Some(terms.join(" "))
+    }
+}
+
+/// Os termos do [`glossary`], em ordem de relevância.
+pub fn glossary_terms(segs: &[Segment], limit: usize) -> Vec<String> {
     let mut counts = Counter::default();
     let mut proper = Counter::default();
     for s in segs {
@@ -153,11 +163,7 @@ pub fn glossary(segs: &[Segment], limit: usize) -> Option<String> {
     let lower: std::collections::HashSet<String> = terms.iter().map(|t| t.to_lowercase()).collect();
     terms.extend(counts.most_common().into_iter().filter(|(t, n)| *n >= 2 && !lower.contains(t)).map(|(t, _)| t));
     terms.truncate(limit);
-    if terms.is_empty() {
-        None
-    } else {
-        Some(terms.join(" "))
-    }
+    terms
 }
 
 pub fn mean_prob(words: &[Word]) -> f64 {
@@ -348,13 +354,14 @@ pub fn refine_job(
     job_id: &str,
     wav_path: &Path,
     backend: &mut dyn RefineBackend,
+    vocabulary: Option<&str>,
     on_progress: impl FnMut(f64),
     cancel: &AtomicBool,
 ) -> Result<usize> {
     let segs = j.segments_with_words(job_id)?;
     let resolved = j.resolved_suggestion_keys(job_id)?;
     j.clear_pending_suggestions(job_id)?;
-    let found = refine_segments(&segs, |k| resolved.contains(k), wav_path, backend, on_progress, cancel)?;
+    let found = refine_segments(&segs, |k| resolved.contains(k), wav_path, backend, vocabulary, on_progress, cancel)?;
     j.add_suggestions(job_id, &found)?;
     j.update_fields(job_id, &[("refined", 1i64.into())])?;
     Ok(found.len())
@@ -436,11 +443,16 @@ pub fn refine_segments(
     is_resolved: impl Fn(&super::types::SegKey) -> bool,
     wav_path: &Path,
     backend: &mut dyn RefineBackend,
+    vocabulary: Option<&str>,
     mut on_progress: impl FnMut(f64),
     cancel: &AtomicBool,
 ) -> Result<Vec<Found>> {
     let suspects: Vec<usize> = find_suspects(segs).into_iter().filter(|i| !is_resolved(&segs[*i].key)).collect();
-    let hot = glossary(segs, MAX_HOTWORDS);
+    // O vocabulário do usuário vem antes do glossário automático; sem ele, o glossário fica como sempre foi.
+    let hot = match vocabulary {
+        Some(v) => super::vocabulary::merge(Some(v), &glossary_terms(segs, MAX_HOTWORDS), MAX_HOTWORDS),
+        None => glossary(segs, MAX_HOTWORDS),
+    };
     let total_ms = {
         let r = hound::WavReader::open(wav_path)?;
         r.duration() as i64 * 1000 / r.spec().sample_rate as i64
@@ -706,7 +718,7 @@ mod tests {
 
     fn run(segs: &[Segment], fake: &mut Fake) -> Vec<Found> {
         let wav = tick_wav(110);
-        let out = refine_segments(segs, |_| false, &wav, fake, |_| {}, &AtomicBool::new(false)).unwrap();
+        let out = refine_segments(segs, |_| false, &wav, fake, None, |_| {}, &AtomicBool::new(false)).unwrap();
         let _ = std::fs::remove_file(&wav);
         out
     }

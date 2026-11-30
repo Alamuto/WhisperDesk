@@ -40,6 +40,7 @@ Seu áudio nunca sai do computador.
 - [Recursos](#recursos)
 - [Diferenças em relação à versão Python](#diferenças-em-relação-à-versão-python)
 - [Instalação](#instalação)
+- [Linha de comando](#linha-de-comando)
 - [Compilar](#compilar)
 - [Modelos](#modelos)
 - [Onde ficam os dados](#onde-ficam-os-dados)
@@ -73,7 +74,11 @@ precisa de Python, Qt nem FFmpeg instalados.
 - **Fila** de vários arquivos, transcritos um depois do outro.
 - **Player sincronizado** com forma de onda, velocidade de reprodução e clique no trecho para pular até ele.
 - **Busca** na transcrição, **cores por confiança**, **edição do texto** e filtro de alucinações comuns do Whisper.
-- **Exportação** para SRT, WebVTT, TXT (com ou sem tempos), JSON com palavras e CSV.
+- **Vocabulário**: nomes, siglas e termos técnicos que o modelo deve escrever certo (vão para o Whisper como
+  *hotwords*, na transcrição de arquivos, no modo ao vivo e na revisão).
+- **Exportação** para SRT, WebVTT, TXT (com ou sem tempos), JSON com palavras, CSV, Markdown e Word (.docx), estes
+  dois em parágrafos por falante e pausa, com tempos.
+- **Linha de comando** (`whisperdesk-cli`) para transcrever em scripts e em lote.
 - **Histórico** pesquisável de transcrições anteriores.
 - **Aviso de nova versão**: uma vez por dia o app consulta o último release no GitHub e, se houver versão nova,
   oferece abrir a página de download. Dá para desligar ou verificar na hora pelo menu "⋯".
@@ -103,6 +108,20 @@ Baixe em [Releases](../../releases/latest) (Windows 10/11 x64):
 
 Os dois são completos: trazem o ONNX Runtime, o Silero VAD e o runtime do Visual C++, então não é preciso instalar
 mais nada. Só o modelo Whisper escolhido é baixado, uma vez, no primeiro uso.
+
+## Linha de comando
+
+O `whisperdesk-cli.exe`, na pasta do app, transcreve sem abrir a janela. Usa a configuração salva na interface
+(modelo, idioma, dispositivo, vocabulário…) e as opções da linha de comando por cima:
+
+```powershell
+whisperdesk-cli reuniao.mp4 -f docx,srt -o atas\ --vocabulary "Guaratinguetá, Valquíria"
+```
+
+O progresso vai para o stderr e o caminho de cada arquivo gravado para o stdout. O trabalho fica no mesmo histórico
+da interface: Ctrl+C pausa, e o mesmo comando de novo continua de onde parou; um arquivo já transcrito com a mesma
+configuração só é exportado de novo (`--force` refaz). Códigos de saída: 0 pronto, 1 erro, 2 argumentos
+inválidos, 3 pausado. `whisperdesk-cli --help` lista as opções.
 
 ### Aceleração por GPU
 
@@ -213,7 +232,9 @@ São as mesmas pastas da versão Python: configurações, modelos e histórico s
 
 ```
 src/
-├── main.rs          entrada: interface, ou --worker / --live como processo filho
+├── main.rs          entrada: interface, --worker / --live como processo filho, ou --transcribe
+├── cli.rs           linha de comando (--transcribe)
+├── bin/whisperdesk-cli.rs  lançador de console da linha de comando
 ├── config.rs        configurações persistentes
 ├── paths.rs         pastas de dados por sistema
 ├── gpu_pack.rs      detecção e pacote de bibliotecas da GPU
@@ -227,9 +248,11 @@ src/
 │   ├── worker.rs        processo de transcrição
 │   ├── live_worker.rs   transcrição do microfone
 │   ├── refine.rs        revisão contextual dos trechos duvidosos
+│   ├── vocabulary.rs    vocabulário do usuário (hotwords)
 │   ├── diarize.rs       identificação de falantes
 │   ├── hallucination.rs filtro de alucinações
-│   └── exporters.rs     SRT, VTT, TXT, JSON, CSV
+│   ├── document.rs      Markdown e Word (.docx) em parágrafos
+│   └── exporters.rs     SRT, VTT, TXT, JSON, CSV, MD, DOCX
 ├── gui/             interface em gpui (janela, painéis, menus, diálogos, tema, animações)
 └── utils/           i18n, moldagem de árabe, forma de onda, integração com o desktop
 ```

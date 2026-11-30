@@ -53,6 +53,7 @@ pub const JOB_CONFIG_KEYS: &[&str] = &[
     "num_speakers",
     "speaker_label",
     "refine",
+    super::vocabulary::KEY,
 ];
 
 fn job_cfg(cfg: &Map<String, Value>) -> Map<String, Value> {
@@ -61,6 +62,24 @@ fn job_cfg(cfg: &Map<String, Value>) -> Map<String, Value> {
         m.insert((*k).into(), cfg.get(*k).cloned().unwrap_or(Value::Null));
     }
     m
+}
+
+/// Ajustes de um job antes de criá-lo. Sem CUDA, roda na CPU. Numa tradução, usa um modelo que traduz (o
+/// escolhido continua salvo na configuração; só este trabalho troca) e desliga o refinamento.
+pub fn fix_job_config(cfg: &mut Map<String, Value>, cuda_available: bool) {
+    if cfg.get("device").and_then(|v| v.as_str()) == Some("cuda") && !cuda_available {
+        cfg.insert("device".into(), json!("cpu"));
+    }
+    if cfg.get("task").and_then(|v| v.as_str()) == Some("translate") {
+        let model = cfg.get("model_size").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let gpu = cfg.get("device").and_then(|v| v.as_str()) == Some("cuda");
+        let tm = super::models::translation_model(&model, gpu).to_string();
+        if tm != model {
+            log::info!(target: "whisperdesk", "Tradução: {model} não traduz; usando {tm}");
+            cfg.insert("model_size".into(), json!(tm));
+        }
+        cfg.insert("refine".into(), json!(false));
+    }
 }
 
 fn basename(p: &str) -> String {

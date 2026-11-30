@@ -6,6 +6,7 @@ pub const ENGINE_VERSION: &str = "2";
 pub const CANCELLED: &str = "__whisperdesk_cancelled__";
 
 pub mod diarize;
+pub mod document;
 pub mod exporters;
 pub mod features;
 pub mod hallucination;
@@ -20,6 +21,7 @@ pub mod segmenter;
 pub mod service;
 pub mod tokenizer;
 pub mod types;
+pub mod vocabulary;
 pub mod vad;
 pub mod whisper;
 pub mod worker;

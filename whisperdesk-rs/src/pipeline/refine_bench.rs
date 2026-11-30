@@ -161,7 +161,7 @@ fn run_refine(eng: &mut Engine, segs: &[Segment], wav: &std::path::Path, cancel:
         }
     }
     let mut b = Counting(super::worker::EngineRefiner::new(eng, Some("pt".into()), task), 0);
-    let found = refine::refine_segments(segs, |_| false, wav, &mut b, |_| {}, cancel).unwrap();
+    let found = refine::refine_segments(segs, |_| false, wav, &mut b, None, |_| {}, cancel).unwrap();
     let n = b.1;
     (found, n)
 }

@@ -1,4 +1,4 @@
-//! Exportação SRT/VTT/TXT/JSON/CSV com regras ergonômicas de legendagem e escrita atômica em streaming.
+//! Exportação SRT/VTT/TXT/JSON/CSV (Markdown e DOCX em [`super::document`]) com regras ergonômicas de legendagem e escrita atômica em streaming.
 
 use std::io::{BufWriter, Write};
 use std::path::Path;
@@ -329,6 +329,8 @@ pub const EXPORT_FORMATS: &[(&str, &str, &str)] = &[
     ("txt_ts", "Texto com tempos (.txt)", ".txt"),
     ("json", "JSON com palavras (.json)", ".json"),
     ("csv", "CSV (.csv)", ".csv"),
+    ("md", "Markdown (.md)", ".md"),
+    ("docx", "Word (.docx)", ".docx"),
 ];
 
 pub fn words_flat(segments: &[Segment]) -> Vec<FlatWord> {
@@ -368,6 +370,17 @@ pub fn export_segments(segments: &[Segment], fmt: &str, path: &Path, metadata: O
             let empty = Map::new();
             let meta = metadata.unwrap_or(&empty);
             atomic_write(path, |f| write_json(f, meta, segments))?;
+        }
+        "md" => {
+            let empty = Map::new();
+            let md = super::document::to_markdown(segments, metadata.unwrap_or(&empty));
+            atomic_write(path, |f| f.write_all(md.as_bytes()))?;
+        }
+        "docx" => {
+            let empty = Map::new();
+            let mut buf = std::io::Cursor::new(Vec::new());
+            super::document::write_docx(&mut buf, segments, metadata.unwrap_or(&empty))?;
+            atomic_write(path, |f| f.write_all(buf.get_ref()))?;
         }
         _ => anyhow::bail!("Formato desconhecido: {fmt}"),
     }

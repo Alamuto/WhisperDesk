@@ -26,7 +26,7 @@ $app = Join-Path $dist 'WhisperDesk'
 if (Test-Path $dist) { Remove-Item -Recurse -Force $dist }
 New-Item -ItemType Directory -Force "$app\assets" | Out-Null
 
-Copy-Item target\release\WhisperDesk.exe $app
+Copy-Item target\release\WhisperDesk.exe, target\release\whisperdesk-cli.exe $app
 Copy-Item vendor\onnxruntime\* $app
 Copy-Item assets\silero_vad_v6.onnx, assets\i18n.json "$app\assets"
 Copy-Item LICENSE, packaging\THIRD_PARTY_NOTICES.txt $app

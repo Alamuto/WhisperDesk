@@ -2,3 +2,5 @@
 /dist/
 /vendor/ffmpeg/
 /target-*/
+# o .gitignore do repositório pai ignora pastas bin/
+!/src/bin/

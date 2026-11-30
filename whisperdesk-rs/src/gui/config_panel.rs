@@ -5,16 +5,18 @@
 
 use std::rc::Rc;
 
-use gpui::{div, prelude::*, px, AnyElement, Stateful, Div};
+use gpui::{div, prelude::*, px, AnyElement, Div, Entity, Stateful, Window};
 use serde_json::{json, Map, Value};
 
 use super::main_window::MainWindow;
 use super::menu::{combo_menu, MenuItem};
+use super::text_input::{InputEvent, TextInput};
 use super::theme::t;
 use super::widgets::*;
 use crate::app_core::gpu_monitor::is_cuda_available;
 use crate::config as app_config;
 use crate::paths;
+use crate::pipeline::vocabulary;
 use crate::pipeline::models::{download_mb, estimate_vram_mb, is_model_ready, speed_estimate, translation_model, MODEL_LIST, NO_TRANSLATE};
 use crate::tr;
 use crate::utils::i18n::tr;
@@ -87,6 +89,8 @@ pub struct ConfigPanel {
     pub diarize: bool,
     pub num_speakers: String,
     pub refine: bool,
+    /// Vocabulário do usuário, como digitado (ver `pipeline::vocabulary`).
+    pub vocabulary: String,
     pub advanced_open: bool,
     pub cuda: bool,
     pub transcribing: bool,
@@ -124,6 +128,7 @@ impl ConfigPanel {
             diarize: false,
             num_speakers: "0".into(),
             refine: cfg.get("refine").and_then(|v| v.as_bool()).unwrap_or(true),
+            vocabulary: s(vocabulary::KEY, ""),
             advanced_open: false,
             cuda,
             transcribing: false,
@@ -155,6 +160,7 @@ impl ConfigPanel {
         m.insert("num_speakers".into(), json!(if self.diarize { self.num_speakers.parse::<i64>().unwrap_or(0) } else { 0 }));
         m.insert("speaker_label".into(), json!(tr("speaker_n")));
         m.insert("refine".into(), json!(self.refine));
+        m.insert(vocabulary::KEY.into(), json!(self.vocabulary.trim()));
         m
     }
 
@@ -183,6 +189,7 @@ impl ConfigPanel {
         self.temperature = cfg.get("temperature").and_then(|v| v.as_f64()).unwrap_or(0.0).clamp(0.0, 1.0);
         self.apply_speakers(cfg);
         self.refine = cfg.get("refine").and_then(|v| v.as_bool()).unwrap_or(true);
+        self.vocabulary = cfg.get(vocabulary::KEY).and_then(|v| v.as_str()).unwrap_or("").to_string();
         self.on_model_changed();
     }
 
@@ -294,8 +301,38 @@ fn open_combo(id: &'static str, items: impl Fn() -> Vec<MenuItem> + 'static, max
     })
 }
 
+/// Campo de texto do vocabulário, criado pela janela (precisa de uma entidade).
+pub fn vocabulary_input(window: &mut Window, cx: &mut Cx, text: &str) -> Entity<TextInput> {
+    let input = cx.new(|cx| {
+        let mut i = TextInput::new(cx, tr("vocabulary_placeholder")).multiline();
+        i.set_text(text.to_string(), cx);
+        i
+    });
+    cx.subscribe_in(&input, window, |this: &mut MainWindow, inp, ev: &InputEvent, window, cx| match ev {
+        InputEvent::Changed => {
+            let t = inp.read(cx).text();
+            this.config.vocabulary = if t.chars().count() > vocabulary::MAX_CHARS {
+                let cut: String = t.chars().take(vocabulary::MAX_CHARS).collect();
+                inp.update(cx, |i, cx| i.set_text(cut.clone(), cx));
+                cut
+            } else {
+                t
+            };
+            cx.notify();
+        }
+        // Enter e Esc só saem do campo: a lista é separada por vírgulas ou quebras de linha (Shift+Enter).
+        InputEvent::Submit | InputEvent::Cancel => {
+            window.focus(&this.focus);
+            cx.notify();
+        }
+        _ => {}
+    })
+    .detach();
+    input
+}
+
 /// Corpo do painel (sem o botão principal).
-pub fn render(this: &mut MainWindow, cx: &mut Cx) -> AnyElement {
+pub fn render(this: &mut MainWindow, window: &Window, cx: &mut Cx) -> AnyElement {
     let th = t();
     let c = &this.config;
     let en = !c.transcribing;
@@ -329,6 +366,20 @@ pub fn render(this: &mut MainWindow, cx: &mut Cx) -> AnyElement {
     // ---- idioma
     let lang_combo = combo_box(ui, cx, "cfg#lang", &lang_text, en, "", open_combo("cfg#lang", language_items, 16));
     let lang_field = field(&tr("language"), lang_combo);
+    // ---- vocabulário
+    let vocab = this.vocab.clone();
+    let vocab_focused = vocab.read(cx).is_focused(window);
+    vocab.update(cx, |i, _| i.disabled = !en);
+    let vocab_box = with_tip(
+        line_edit_frame(ui, cx, "cfg#vocab", vocab_focused, en)
+            .h_auto()
+            .min_h(px(34.))
+            .py(px(7.))
+            .items_start()
+            .child(div().flex_1().min_w(px(0.)).child(vocab)),
+        tr("vocabulary_tip"),
+    );
+    let vocab_field = field(&tr("vocabulary"), vocab_box);
     // ---- tarefa
     let task_dis: Vec<(String, String)> = vec![];
     let task_seg = segmented(
@@ -514,6 +565,7 @@ pub fn render(this: &mut MainWindow, cx: &mut Cx) -> AnyElement {
         .gap(px(18.))
         .child(model_field)
         .child(lang_field)
+        .child(vocab_field)
         .child(task_field)
         .child(dev_field)
         .child(spk_block)

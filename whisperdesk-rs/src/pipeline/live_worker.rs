@@ -391,6 +391,7 @@ impl<'a> LiveSession<'a> {
             temperatures: vec![0.0],
             without_timestamps: true,
             condition_on_previous_text: false,
+            hotwords: super::vocabulary::hotwords(&self.cfg),
             vad: None,
             ..Default::default()
         };
@@ -425,6 +426,7 @@ impl<'a> LiveSession<'a> {
             compression_ratio_threshold: Some(2.4),
             log_prob_threshold: Some(-1.0),
             no_speech_threshold: Some(0.6),
+            hotwords: super::vocabulary::hotwords(&self.cfg),
             vad: None,
             ..Default::default()
         };

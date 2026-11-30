@@ -1,6 +1,7 @@
 //! Velocidade da transcrição (ignorado; rodar à mão). Na CPU por padrão; CB_GPU=1 prefere a GPU:
 //!   $env:CB_WAV="...\a16k.wav"; $env:CB_MODEL="small"; $env:WD_CPU_THREADS="8"
 //!   cargo test --release --bin WhisperDesk cpu_bench -- --ignored --nocapture
+//! CB_VOCAB="termo, termo" passa um vocabulário; CB_FULL=1 imprime o texto inteiro.
 //! Imprime o tempo de carga, o de transcrição e o fator de tempo real (áudio ÷ tempo).
 
 use std::sync::atomic::AtomicBool;
@@ -26,6 +27,10 @@ fn cpu_bench() {
     let mp = super::models::ensure_model(&size, &crate::paths::models_dir(), |_, _| {}, None).unwrap();
     let mut cfg = Map::new();
     cfg.insert("compute_type".into(), json!(compute));
+    // CB_VOCAB: vocabulário do usuário (hotwords), para comparar o texto com e sem ele.
+    if let Some(v) = env("CB_VOCAB") {
+        cfg.insert(super::vocabulary::KEY.into(), json!(v));
+    }
     let gpu = env("CB_GPU").is_some();
     let mut eng = Engine::new(mp, &size, &cfg, gpu, emit);
     let cancel = AtomicBool::new(false);
@@ -42,7 +47,8 @@ fn cpu_bench() {
         secs / el,
         text.split_whitespace().count()
     );
-    println!("TEXT {}", text.trim().chars().take(300).collect::<String>());
+    let limit = if env("CB_FULL").is_some() { usize::MAX } else { 300 };
+    println!("TEXT {}", text.trim().chars().take(limit).collect::<String>());
     // CB_IDLE=segundos: fica parado depois da transcrição, com o modelo carregado, para medir de fora se as
     // threads do OpenMP continuam consumindo CPU.
     if let Some(idle) = env("CB_IDLE").and_then(|v| v.parse::<u64>().ok()) {
