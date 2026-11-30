@@ -442,6 +442,15 @@ impl MainWindow {
             )
             .icon("folder"),
             MenuItem::new(tr("tech_log"), act(|this, _w, cx| this.set_log_open(!this.log_open, cx))).icon("terminal"),
+            MenuItem::new(
+                tr("copy_diagnostics"),
+                act(|this, _w, cx| {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(crate::app_core::diagnostics::report()));
+                    this.show_toast(tr("diagnostics_copied"), "success", 3500, cx);
+                }),
+            )
+            .icon("copy")
+            .tip(tr("copy_diagnostics_tip")),
             MenuItem::sep(),
             MenuItem::new(
                 tr("check_updates"),

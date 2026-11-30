@@ -76,6 +76,11 @@ pub fn get_gpu_name() -> String {
     }
 }
 
+/// Versão do driver NVIDIA.
+pub fn driver_version() -> Option<String> {
+    nvml()?.sys_driver_version().ok()
+}
+
 pub fn get_gpu_info() -> Option<GpuInfo> {
     let d = nvml()?.device_by_index(0).ok()?;
     let m = d.memory_info().ok()?;
