@@ -299,7 +299,18 @@
 "gpu_pack_ready": "GPU pack installed — GPU acceleration is on",
 "gpu_pack_failed": "Couldn't install the GPU pack: {error}",
 "gpu_pack_needed": "GPU pack not installed",
-"gpu_pack_tip": "The GPU libraries (NVIDIA CUDA) are downloaded once, only on computers with an NVIDIA card."
+"gpu_pack_tip": "The GPU libraries (NVIDIA CUDA) are downloaded once, only on computers with an NVIDIA card.",
+"check_updates": "Check for updates",
+"auto_check_updates": "Notify me about new versions",
+"update_checking": "Checking for a new version…",
+"update_none": "You are using the latest version ({version}).",
+"update_failed": "Could not check for updates: {error}",
+"update_title": "New version available",
+"update_available": "WhisperDesk {version} is available. You are using {current}.",
+"update_info": "The download page opens in your browser. Install over the current version: settings, models and history are kept.",
+"update_download": "Download",
+"update_skip": "Skip this version",
+"update_available_log": "New version available: {version}"
 },
 "zh": {
 "app_title": "WhisperDesk",
@@ -1142,7 +1153,18 @@
 "gpu_pack_ready": "Pacote de GPU instalado — aceleração por GPU ativada",
 "gpu_pack_failed": "Não foi possível instalar o pacote de GPU: {error}",
 "gpu_pack_needed": "Pacote de GPU não instalado",
-"gpu_pack_tip": "As bibliotecas de GPU (NVIDIA CUDA) são baixadas uma única vez, só em computadores com placa NVIDIA."
+"gpu_pack_tip": "As bibliotecas de GPU (NVIDIA CUDA) são baixadas uma única vez, só em computadores com placa NVIDIA.",
+"check_updates": "Verificar atualizações",
+"auto_check_updates": "Avisar sobre novas versões",
+"update_checking": "Procurando nova versão…",
+"update_none": "Você está usando a versão mais recente ({version}).",
+"update_failed": "Não foi possível verificar atualizações: {error}",
+"update_title": "Nova versão disponível",
+"update_available": "O WhisperDesk {version} está disponível. Você está usando a {current}.",
+"update_info": "A página de download abre no navegador. Instale por cima da versão atual: configurações, modelos e histórico são mantidos.",
+"update_download": "Baixar",
+"update_skip": "Pular esta versão",
+"update_available_log": "Nova versão disponível: {version}"
 }
 }
 }

@@ -1,0 +1,116 @@
+name: ci
+
+# Testes a cada push e pull request. Nas tags v*, gera o pacote com aceleração NVIDIA (instalador e zip
+# portátil) e anexa ao release do GitHub, criando-o como rascunho se ainda não existir. Pelo
+# workflow_dispatch dá para gerar o pacote sem tag, só como artefato da execução.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: "Gerar também o pacote (instalador e zip) como artefato"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CUDA_VERSION: "12.9.1"
+
+jobs:
+  test:
+    runs-on: windows-2022
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: cpu
+      - name: Testes
+        shell: pwsh
+        run: |
+          . .\dev.ps1
+          cargo test --release --bin WhisperDesk
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  package:
+    needs: test
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.package
+    runs-on: windows-2022
+    timeout-minutes: 340
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: cuda
+      - name: Conferir a versão da tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ("v$v" -ne $env:GITHUB_REF_NAME) { throw "A tag $env:GITHUB_REF_NAME não corresponde à versão $v do Cargo.toml" }
+      - name: CUDA Toolkit
+        shell: pwsh
+        run: |
+          $mm = ($env:CUDA_VERSION -split '\.')[0..1] -join '.'
+          $exe = Join-Path $env:RUNNER_TEMP 'cuda_network.exe'
+          Invoke-WebRequest "https://developer.download.nvidia.com/compute/cuda/$env:CUDA_VERSION/network_installers/cuda_${env:CUDA_VERSION}_windows_network.exe" -OutFile $exe -UseBasicParsing
+          $parts = 'nvcc', 'cudart', 'cublas', 'cublas_dev', 'curand', 'curand_dev', 'thrust', 'cuda_profiler_api' | ForEach-Object { "${_}_$mm" }
+          $p = Start-Process $exe -ArgumentList (@('-s') + $parts) -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "instalador do CUDA saiu com $($p.ExitCode)" }
+          $root = "$env:ProgramFiles\NVIDIA GPU Computing Toolkit\CUDA\v$mm"
+          if (-not (Test-Path "$root\bin\nvcc.exe")) { throw "nvcc não encontrado em $root" }
+          "CUDA_PATH=$root" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Inno Setup
+        run: choco install innosetup -y --no-progress
+      - name: Pacote
+        shell: pwsh
+        run: |
+          .\package.ps1
+          Push-Location dist
+          Get-ChildItem -File -Include *.exe, *.zip -Path * | Sort-Object Name | ForEach-Object {
+            "{0}  {1}" -f (Get-FileHash $_ -Algorithm SHA256).Hash.ToLower(), $_.Name
+          } | Out-File SHA256SUMS.txt -Encoding ascii
+          Get-Content SHA256SUMS.txt
+          Pop-Location
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WhisperDesk-rs-windows-x64
+          path: |
+            dist/*.exe
+            dist/*.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+      - name: Anexar ao release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="$GITHUB_REF_NAME"
+          gh release view "$TAG" >/dev/null 2>&1 || \
+            gh release create "$TAG" --draft --verify-tag --title "WhisperDesk-rs ${TAG#v}" \
+              --notes "Pacotes gerados pela CI. Escreva as novidades e publique."
+          existing="$(gh release view "$TAG" --json assets -q '.assets[].name')"
+          for f in dist/*.exe dist/*.zip dist/SHA256SUMS.txt; do
+            name="$(basename "$f")"
+            if grep -qxF "$name" <<<"$existing"; then
+              echo "já existe no release, mantido: $name"
+            else
+              gh release upload "$TAG" "$f"
+            fi
+          done

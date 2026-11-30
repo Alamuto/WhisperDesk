@@ -13,7 +13,8 @@ Seu áudio nunca sai do computador.
 ![CTranslate2](https://img.shields.io/badge/motor-CTranslate2-4B8BBE)
 ![CUDA 12](https://img.shields.io/badge/GPU-CUDA%2012-76B900?logo=nvidia&logoColor=white)
 ![Windows 10/11 x64](https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078D6?logo=windows)
-![Versão 2.2.3](https://img.shields.io/badge/vers%C3%A3o-2.2.3-7C5CFF)
+![Versão 2.2.4](https://img.shields.io/badge/vers%C3%A3o-2.2.4-7C5CFF)
+[![CI](https://github.com/Alamuto/whisperdesk-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/Alamuto/whisperdesk-rs/actions/workflows/ci.yml)
 ![Licença MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-informational)
 
 **[⬇ Baixar para Windows (instalador ou portátil)](../../releases/latest)**
@@ -74,6 +75,8 @@ precisa de Python, Qt nem FFmpeg instalados.
 - **Busca** na transcrição, **cores por confiança**, **edição do texto** e filtro de alucinações comuns do Whisper.
 - **Exportação** para SRT, WebVTT, TXT (com ou sem tempos), JSON com palavras e CSV.
 - **Histórico** pesquisável de transcrições anteriores.
+- **Aviso de nova versão**: uma vez por dia o app consulta o último release no GitHub e, se houver versão nova,
+  oferece abrir a página de download. Dá para desligar ou verificar na hora pelo menu "⋯".
 - **Temas claro e escuro** e interface em 10 idiomas: inglês, chinês, hindi, espanhol, francês, árabe, alemão,
   russo, turco e português.
 
@@ -156,13 +159,28 @@ instalador.
 ### Testes
 
 ```powershell
-cargo test --bin WhisperDesk
+cargo test --release --bin WhisperDesk
 ```
+
+### CI e releases
+
+O GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) roda os testes a cada push e pull request.
+Numa tag `v*` igual à versão do `Cargo.toml`, ele instala o CUDA Toolkit, roda o `package.ps1` e anexa o instalador,
+o zip portátil e o `SHA256SUMS.txt` ao release da tag, criando-o como rascunho se ainda não existir:
+
+```powershell
+git tag v2.2.4
+git push origin v2.2.4
+```
+
+O FFmpeg usado pelo pacote vem do pré-release [`deps-ffmpeg-9.1`](../../releases/tag/deps-ffmpeg-9.1), uma cópia fixa
+da build do BtbN (que apaga as builds diárias antigas), conferida pelo SHA-256.
 
 ## Modelos
 
-Os modelos Whisper são baixados do Hugging Face na primeira vez que são usados — é o único acesso à rede do app,
-além do modelo de falantes (também só uma vez). Modelos já presentes no cache do Hugging Face são reaproveitados.
+Os modelos Whisper são baixados do Hugging Face na primeira vez que são usados, assim como o modelo de falantes.
+Fora esses downloads, o único acesso à rede é o aviso de nova versão (desligável no menu), que só lê o número do
+último release no GitHub. O áudio e as transcrições nunca saem do computador. Modelos já presentes no cache do Hugging Face são reaproveitados.
 
 | Modelo           | Download |
 | ---------------- | -------: |

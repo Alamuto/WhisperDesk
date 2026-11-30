@@ -27,6 +27,7 @@ use super::result_view::{self, ResultView};
 use super::theme::{self, alpha, t, ui_font};
 use super::widgets::*;
 use crate::app_core::audio_player::PlayState;
+use crate::app_core::updates::{self, Release, UpdateTask};
 use crate::app_core::gpu_monitor::{gpu_pack_needed, get_gpu_name, is_cuda_available, refresh_cuda};
 use crate::config as app_config;
 use crate::paths;
@@ -138,6 +139,7 @@ fn payload_text(p: &Value) -> String {
 enum Later {
     Startup,
     MaybeOfferGpu,
+    CheckUpdates,
     RestoreAction,
     AdvanceQueue,
     StartQueued,
@@ -173,6 +175,11 @@ pub struct MainWindow {
     pub live_panel: LivePanel,
     controller: JobController,
     gpu_task: GpuPackTask,
+    update_task: UpdateTask,
+    /// Versão nova encontrada na verificação automática, à espera de não haver diálogo aberto.
+    pending_update: Option<Release>,
+    /// Toast "procurando nova versão" da verificação manual, fechado quando ela termina.
+    update_toast: Option<u64>,
     gpu_dl: Option<(u64, u64)>,
     focus: FocusHandle,
     side_scroll: ScrollHandle,
@@ -251,6 +258,9 @@ impl MainWindow {
             live_panel: LivePanel::default(),
             controller: JobController::default(),
             gpu_task: GpuPackTask::default(),
+            update_task: UpdateTask::default(),
+            pending_update: None,
+            update_toast: None,
             gpu_dl: None,
             focus,
             side_scroll: ScrollHandle::new(),
@@ -429,6 +439,26 @@ impl MainWindow {
             MenuItem::new(tr("tech_log"), act(|this, _w, cx| this.set_log_open(!this.log_open, cx))).icon("terminal"),
             MenuItem::sep(),
             MenuItem::new(
+                tr("check_updates"),
+                act(|this, _w, cx| {
+                    this.update_task.start(true);
+                    this.show_toast(tr("update_checking"), "info", 20000, cx);
+                    this.update_toast = Some(this.toast_seq);
+                }),
+            )
+            .icon("download")
+            .enabled(!self.update_task.is_running()),
+            MenuItem::new(
+                tr("auto_check_updates"),
+                act(|_this, _w, _cx| {
+                    let on = app_config::get_bool("check_updates", true);
+                    app_config::set_value("check_updates", json!(!on));
+                }),
+            )
+            .icon("sparkle")
+            .checked(app_config::get_bool("check_updates", true)),
+            MenuItem::sep(),
+            MenuItem::new(
                 tr("about"),
                 act(|this, _w, cx| {
                     this.show_info(&tr("about"), &tr!("about_text", version = env!("CARGO_PKG_VERSION")), cx)
@@ -535,6 +565,68 @@ impl MainWindow {
         }
     }
 
+    // ================================================================ atualizações
+    fn maybe_check_updates(&mut self) {
+        if !app_config::get_bool("check_updates", true) || std::env::var_os("WD_NO_UPDATE_CHECK").is_some() {
+            return;
+        }
+        let last = app_config::get("update_checked_at").as_f64().unwrap_or(0.0);
+        let now = chrono::Utc::now().timestamp() as f64;
+        if now - last >= updates::AUTO_INTERVAL_S || now < last {
+            self.update_task.start(false);
+        }
+    }
+
+    fn on_update_result(&mut self, manual: bool, r: Result<Option<Release>, String>, cx: &mut Cx) {
+        if let Some(id) = self.update_toast.take() {
+            self.dismiss_toast(id);
+        }
+        if r.is_ok() {
+            app_config::set_value("update_checked_at", json!(chrono::Utc::now().timestamp()));
+        }
+        match r {
+            Ok(Some(rel)) => {
+                if manual {
+                    self.offer_update(rel, true, cx);
+                } else if app_config::get_str("update_skipped").as_deref() != Some(rel.version.as_str()) {
+                    self.log.append(&tr!("update_available_log", version = rel.version));
+                    self.pending_update = Some(rel);
+                }
+            }
+            Ok(None) => {
+                if manual {
+                    self.show_toast(tr!("update_none", version = updates::current_version()), "success", 4000, cx);
+                }
+            }
+            Err(e) => {
+                if manual {
+                    self.show_toast(tr!("update_failed", error = e), "error", 6000, cx);
+                }
+            }
+        }
+    }
+
+    fn offer_update(&mut self, rel: Release, manual: bool, cx: &mut Cx) {
+        let url = rel.url.clone();
+        let go = act(move |_this, _w, _cx| {
+            crate::utils::desktop::open_url(&url);
+        });
+        let ver = rel.version.clone();
+        let skip = act(move |_this, _w, _cx| app_config::set_value("update_skipped", json!(ver)));
+        let mut d = Dialog::new(
+            &tr("update_title"),
+            &tr!("update_available", version = rel.version, current = updates::current_version()),
+            DlgIcon::Info,
+        )
+        .info(&tr("update_info"))
+        .button(&tr("update_download"), DlgRole::Accept, true, Some(go));
+        if !manual {
+            d = d.button(&tr("update_skip"), DlgRole::Reject, false, Some(skip));
+        }
+        d = d.button(&tr("gpu_pack_later"), DlgRole::Reject, false, None);
+        self.open_dialog(d, cx);
+    }
+
     // ================================================================ arrastar e soltar
     fn drag_paths(paths: &[std::path::PathBuf]) -> Vec<String> {
         let mut out = Vec::new();
@@ -629,6 +721,7 @@ impl MainWindow {
             self.history.refresh();
         }
         self.after(1500, Later::MaybeOfferGpu);
+        self.after(4000, Later::CheckUpdates);
         let jobs = service::resumable_jobs();
         if let Some(first) = jobs.first() {
             self.offer_resume(first.clone(), jobs.len() - 1, cx);
@@ -1430,6 +1523,16 @@ impl MainWindow {
             changed = true;
             self.on_gpu_msg(m, cx);
         }
+        if let Some((manual, r)) = self.update_task.pump() {
+            changed = true;
+            self.on_update_result(manual, r, cx);
+        }
+        if self.pending_update.is_some() && self.dialogs.is_empty() && self.menu.is_none() {
+            if let Some(rel) = self.pending_update.take() {
+                changed = true;
+                self.offer_update(rel, false, cx);
+            }
+        }
         if let Some((src, w)) = &self.hist_wave {
             let src = src.clone();
             let mut evs = Vec::new();
@@ -1507,6 +1610,7 @@ impl MainWindow {
                         self.offer_gpu_pack(false, cx);
                     }
                 }
+                Later::CheckUpdates => self.maybe_check_updates(),
                 Later::RestoreAction => {
                     if !self.is_busy() {
                         self.action_page = "idle";
