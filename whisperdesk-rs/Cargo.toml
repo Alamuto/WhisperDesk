@@ -96,3 +96,6 @@ opt-level = 3
 [patch.crates-io]
 # gpui 0.2.2 com correção do pânico de truncamento (ver vendor/gpui/src/elements/text.rs)
 gpui = { path = "vendor/gpui" }
+# xattr 0.2.3 (do zed-async-tar, via gpui) com ENOATTR = ENODATA no Linux: o libc atual não tem mais
+# ENOATTR lá e o build quebrava (ver vendor/xattr/src/sys/mod.rs)
+xattr = { path = "vendor/xattr" }

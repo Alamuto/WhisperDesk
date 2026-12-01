@@ -59,7 +59,11 @@ fn header(metadata: &Map<String, Value>) -> (Option<String>, Option<String>) {
         .get("source")
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
-        .map(|s| std::path::Path::new(s).file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_else(|| s.to_string()));
+        .map(|s| {
+            // o histórico pode trazer caminhos do Windows mesmo lido em outro sistema: os dois separadores valem
+            let name = s.rsplit(['/', '\\']).next().unwrap_or(s);
+            std::path::Path::new(name).file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_else(|| name.to_string())
+        });
     let mut parts: Vec<String> = Vec::new();
     if let Some(d) = metadata.get("duration_s").and_then(|v| v.as_f64()).filter(|d| *d > 0.0) {
         parts.push(fmt_short((d * 1000.0).round() as i64));
