@@ -70,7 +70,7 @@ precisa de Python, Qt nem FFmpeg instalados.
 - **Revisão contextual**: trechos de baixa confiança são retranscritos com a conversa ao redor como contexto e
   aparecem como sugestões que você aceita ou mantém, uma a uma ou todas de vez.
 - **Identificação de falantes** local (embeddings WeSpeaker ResNet34 + agrupamento aglomerativo).
-- **Transcrição ao vivo do microfone.**
+- **Transcrição ao vivo** do microfone, do áudio do computador (reuniões, vídeos) ou dos dois juntos.
 - **Fila** de vários arquivos, transcritos um depois do outro.
 - **Player sincronizado** com forma de onda, velocidade de reprodução e clique no trecho para pular até ele.
 - **Busca** na transcrição, **cores por confiança**, **edição do texto** e filtro de alucinações comuns do Whisper.

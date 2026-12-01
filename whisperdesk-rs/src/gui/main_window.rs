@@ -418,11 +418,20 @@ impl MainWindow {
         let cur_mic = app_config::get_str("mic_device").unwrap_or_default();
         let devices = live::input_device_names();
         let known = devices.iter().any(|d| *d == cur_mic);
-        let mut mics = vec![MenuItem::new(
-            tr("mic_default"),
-            act(|_this, _w, _cx| app_config::set_value("mic_device", json!(""))),
-        )
-        .checked(cur_mic.is_empty() || !known)];
+        let cur_src = live::Source::configured();
+        let mut mics: Vec<MenuItem> = live::Source::ALL
+            .into_iter()
+            .map(|src| {
+                MenuItem::new(tr(src.label_key()), act(move |_this, _w, _cx| app_config::set_value("live_source", json!(src.key()))))
+                    .checked(src == cur_src)
+            })
+            .collect();
+        mics.push(MenuItem::sep());
+        mics.push(
+            MenuItem::new(tr("mic_default"), act(|_this, _w, _cx| app_config::set_value("mic_device", json!(""))))
+                .checked(cur_mic.is_empty() || !known)
+                .enabled(cur_src.uses_mic()),
+        );
         if !devices.is_empty() {
             mics.push(MenuItem::sep());
         }
@@ -430,13 +439,14 @@ impl MainWindow {
             let k = d.clone();
             mics.push(
                 MenuItem::new(d.clone(), act(move |_this, _w, _cx| app_config::set_value("mic_device", json!(k))))
-                    .checked(d == cur_mic),
+                    .checked(d == cur_mic)
+                    .enabled(cur_src.uses_mic()),
             );
         }
         let live_running = self.live.is_running();
         let items = vec![
             MenuItem::sub(tr("ui_language"), langs).icon("globe"),
-            MenuItem::sub(tr("mic_device"), mics).icon("mic").enabled(!live_running),
+            MenuItem::sub(tr("live_source_menu"), mics).icon("mic").enabled(!live_running),
             MenuItem::new(
                 tr("data_folder"),
                 act(|_this, _w, _cx| {
@@ -1354,10 +1364,26 @@ impl MainWindow {
             return;
         }
         let key = app_config::get_str("mic_device");
-        let Some(dev_name) = live::device_name(key.as_deref()) else {
-            self.show_toast(tr("live_no_mics"), "warning", 4000, cx);
-            return;
+        let source = live::Source::configured();
+        let mic_name = if source.uses_mic() {
+            let Some(n) = live::device_name(key.as_deref()) else {
+                self.show_toast(tr("live_no_mics"), "warning", 4000, cx);
+                return;
+            };
+            Some(n)
+        } else {
+            None
         };
+        let sys_name = if source.uses_system() {
+            let Some(n) = live::system_device_name() else {
+                self.show_toast(tr("live_no_output"), "warning", 4000, cx);
+                return;
+            };
+            Some(tr!("live_sys_device", device = n))
+        } else {
+            None
+        };
+        let dev_name = [mic_name, sys_name].into_iter().flatten().collect::<Vec<_>>().join(" + ");
         let mut cfg = self.config.get_config_dict();
         Self::fix_cfg(&mut cfg);
         cfg.insert("diarize".into(), json!(false));
@@ -1366,12 +1392,13 @@ impl MainWindow {
             saved.insert(k, v);
         }
         app_config::save(&saved);
-        let jid = match self.live.start(&cfg, key.as_deref(), &tr("recording_prefix")) {
+        let jid = match self.live.start(&cfg, key.as_deref(), source, &tr("recording_prefix")) {
             Ok(j) => j,
             Err(e) => {
                 let es: String = e.to_string().chars().take(120).collect();
-                log::error!("Falha ao iniciar a gravação: {e:#}");
-                self.show_toast(tr!("live_mic_error", error = es), "error", 7000, cx);
+                log::error!("Falha ao iniciar a gravação ({}): {e:#}", source.key());
+                let msg = if source == live::Source::Mic { "live_mic_error" } else { "live_capture_error" };
+                self.show_toast(tr!(msg, error = es), "error", 7000, cx);
                 return;
             }
         };
