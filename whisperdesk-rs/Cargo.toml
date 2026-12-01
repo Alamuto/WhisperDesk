@@ -27,10 +27,11 @@ cuda = ["ct2rs-sys/cuda", "ct2rs-sys/cuda-dynamic-loading"]
 # o manifesto do Windows vem de packaging/WhisperDesk.manifest (build.rs)
 gpui = { version = "0.2.2", default-features = false, features = ["font-kit", "wayland", "x11"] }
 unicode-bidi = "0.3.18"
-# CPU: oneDNN (com o OpenMP do Visual C++, vcomp140.dll) faz as multiplicações em int8 e float32; o Ruy fica
-# para os outros tipos. Medido num Ryzen 9 7950X3D, áudio de 60 s em int8 com 16 threads: large-v3-turbo de
-# 2,57x para 3,35x o tempo real e medium de 1,59x para 2,41x, com o texto idêntico.
-ct2rs-sys = { version = "0.11.3", default-features = false, features = ["ruy", "dnnl", "openmp-runtime-comp"] }
+# CPU: o Ruy em todo lugar; no Windows e no Linux, oneDNN (com o OpenMP do compilador: vcomp140.dll no
+# Windows, libgomp no Linux) faz as multiplicações em int8 e float32, e no macOS o Accelerate. Medido num
+# Ryzen 9 7950X3D, áudio de 60 s em int8 com 16 threads: o oneDNN levou o large-v3-turbo de 2,57x para 3,35x o
+# tempo real e o medium de 1,59x para 2,41x, com o texto idêntico.
+ct2rs-sys = { version = "0.11.3", default-features = false, features = ["ruy"] }
 flate2 = "1"
 tokenizers = { version = "0.22", default-features = false, features = ["onig"] }
 ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "load-dynamic"] }
@@ -66,6 +67,13 @@ num_cpus = "1"
 smallvec = "1"
 unicode-segmentation = "1"
 raw-window-handle = "0.6"
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+ct2rs-sys = { version = "0.11.3", default-features = false, features = ["dnnl", "openmp-runtime-comp"] }
+
+# o clang da Apple não traz OpenMP, que o oneDNN exige
+[target.'cfg(target_os = "macos")'.dependencies]
+ct2rs-sys = { version = "0.11.3", default-features = false, features = ["accelerate"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_Power", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm", "Win32_System_LibraryLoader", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Registry", "Win32_System_SystemInformation"] }

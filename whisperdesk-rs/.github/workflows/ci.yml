@@ -1,6 +1,6 @@
 name: ci
 
-# Testes a cada push e pull request. Nas tags v*, gera o pacote com aceleração NVIDIA (instalador e zip
+# Testes a cada push e pull request (Windows, Linux e macOS). Nas tags v*, gera o pacote com aceleração NVIDIA (instalador e zip
 # portátil) e anexa ao release do GitHub, criando-o como rascunho se ainda não existir. Pelo
 # workflow_dispatch dá para gerar o pacote sem tag, só como artefato da execução.
 on:
@@ -42,6 +42,28 @@ jobs:
           . .\dev.ps1
           cargo test --release --bin WhisperDesk
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  # Linux e macOS: compila e roda os mesmos testes (só CPU). Não bloqueia o pacote do Windows.
+  test-unix:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: cpu
+      - name: Dependências do sistema
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake pkg-config libclang-dev libasound2-dev             libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev             libx11-dev libx11-xcb-dev libxcb1-dev libvulkan-dev libssl-dev
+      - name: Testes
+        run: cargo test --release --bin WhisperDesk
 
   package:
     needs: test
