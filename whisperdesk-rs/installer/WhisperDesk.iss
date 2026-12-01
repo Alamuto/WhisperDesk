@@ -43,6 +43,8 @@ WizardStyle=modern
 CloseApplications=yes
 RestartApplications=no
 ChangesAssociations=yes
+; avisa o Explorer e os terminais abertos depois de mexer no PATH
+ChangesEnvironment=yes
 
 [Languages]
 Name: "en"; MessagesFile: "compiler:Default.isl"
@@ -56,11 +58,14 @@ en.RemovePython=Uninstall the Python version of WhisperDesk (models, history and
 pt.RemovePython=Desinstalar a versão Python do WhisperDesk (modelos, histórico e configurações são mantidos)
 en.RemovePythonFailed=The Python version of WhisperDesk could not be uninstalled (code %1). It stays installed; you can remove it later in Settings > Apps.
 pt.RemovePythonFailed=Não foi possível desinstalar a versão Python do WhisperDesk (código %1). Ela continua instalada; dá para removê-la depois em Configurações > Aplicativos.
+en.AddToPath=Add the command line (whisperdesk-cli) to PATH
+pt.AddToPath=Adicionar a linha de comando (whisperdesk-cli) ao PATH
 pt.RemoveData=Remover também os modelos baixados, trabalhos inacabados e configurações?%n%nEles são compartilhados com a versão Python do WhisperDesk, se instalada.%n%n(%1)
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 Name: "openwith"; Description: "{cm:AssocTask}"; GroupDescription: "{cm:AdditionalIcons}"
+Name: "addtopath"; Description: "{cm:AddToPath}"
 Name: "removepython"; Description: "{cm:RemovePython}"; Check: PythonInstalled
 
 [InstallDelete]
@@ -153,16 +158,92 @@ begin
   end;
 end;
 
+{ PATH do usuário (instalação por usuário) ou do sistema (para todos). }
+procedure PathKey(var Root: Integer; var Key: String);
+begin
+  if IsAdminInstallMode then
+  begin
+    Root := HKLM;
+    Key := 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment';
+  end else begin
+    Root := HKCU;
+    Key := 'Environment';
+  end;
+end;
+
+function SamePathEntry(Entry, Dir: String): Boolean;
+begin
+  Entry := RemoveBackslashUnlessRoot(Trim(RemoveQuotes(Trim(Entry))));
+  Result := (Entry <> '') and (CompareText(Entry, RemoveBackslashUnlessRoot(Dir)) = 0);
+end;
+
+{ Põe ou tira a pasta do app do PATH. Só reescreve o valor se a presença dela mudar; as outras
+  entradas ficam como estão. }
+procedure SetAppInPath(Add: Boolean);
+var
+  Root: Integer;
+  Key, Dir, Old, Rest, Item, Kept: String;
+  P: Integer;
+  Found: Boolean;
+begin
+  PathKey(Root, Key);
+  Dir := ExpandConstant('{app}');
+  if not RegQueryStringValue(Root, Key, 'Path', Old) then
+    Old := '';
+  Found := False;
+  Kept := '';
+  Rest := Old;
+  while Rest <> '' do
+  begin
+    P := Pos(';', Rest);
+    if P = 0 then
+    begin
+      Item := Rest;
+      Rest := '';
+    end else begin
+      Item := Copy(Rest, 1, P - 1);
+      Delete(Rest, 1, P);
+    end;
+    if SamePathEntry(Item, Dir) then
+      Found := True
+    else begin
+      if Kept <> '' then
+        Kept := Kept + ';';
+      Kept := Kept + Item;
+    end;
+  end;
+  if Add and not Found then
+  begin
+    if (Old = '') or (Copy(Old, Length(Old), 1) = ';') then
+      Kept := Old + Dir
+    else
+      Kept := Old + ';' + Dir;
+  end else if Add or not Found then
+    Exit;
+  { o PATH do usuário costuma ser REG_EXPAND_SZ (%USERPROFILE%…): mantém as variáveis }
+  if not RegWriteExpandStringValue(Root, Key, 'Path', Kept) then
+    Log('PATH: falha ao gravar')
+  else if Add then
+    Log('PATH: adicionado ' + Dir)
+  else
+    Log('PATH: removido ' + Dir);
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if (CurStep = ssInstall) and WizardIsTaskSelected('removepython') then
     RemovePython;
+  { desmarcar a opção numa reinstalação também tira a pasta do PATH }
+  if CurStep = ssPostInstall then
+    SetAppInPath(WizardIsTaskSelected('addtopath'));
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   LocalData, RoamingData: String;
 begin
+  if CurUninstallStep = usUninstall then
+    SetAppInPath(False);
   if CurUninstallStep = usPostUninstall then
   begin
     LocalData := ExpandConstant('{localappdata}\WhisperDesk');

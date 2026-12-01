@@ -116,8 +116,10 @@ mais nada. Só o modelo Whisper escolhido é baixado, uma vez, no primeiro uso.
 
 ## Linha de comando
 
-O `whisperdesk-cli.exe`, na pasta do app, transcreve sem abrir a janela. Usa a configuração salva na interface
-(modelo, idioma, dispositivo, vocabulário…) e as opções da linha de comando por cima:
+O `whisperdesk-cli.exe`, na pasta do app, transcreve sem abrir a janela. O instalador põe essa pasta no PATH
+(opção marcada por padrão; desmarcar numa reinstalação ou desinstalar tira), então basta abrir um terminal novo.
+Usa a configuração salva na interface (modelo, idioma, dispositivo, vocabulário…) e as opções da linha de comando por
+cima:
 
 ```powershell
 whisperdesk-cli reuniao.mp4 -f docx,srt -o atas\ --vocabulary "Guaratinguetá, Valquíria"
