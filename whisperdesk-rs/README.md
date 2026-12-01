@@ -93,8 +93,9 @@ precisa de Python, Qt nem FFmpeg instalados.
   de GPU baixado pelo app traz só o cuBLAS, e o executável abre normalmente em PCs sem placa NVIDIA.
 - **Testado no Windows 10/11 x64.** O código tem os caminhos de Linux e macOS, mas ainda não foi compilado nem
   testado nesses sistemas.
-- **Instala ao lado da versão Python**: pasta, entrada em "Programas" e "Abrir com" próprios (aparece como
-  "WhisperDesk (Rust)"). Os modos de linha de comando `--selftest` / `--selftest-transcribe` do original não foram
+- **Substitui a versão Python**: se ela estiver instalada, o instalador oferece desinstalá-la, mantendo modelos,
+  histórico e configurações, que as duas compartilham. Quem preferir manter as duas fica com pasta, atalhos e
+  "Abrir com" próprios, e esta aparece como "WhisperDesk (Rust)". Os modos de linha de comando `--selftest` / `--selftest-transcribe` do original não foram
   portados.
 - **gpui com patch.** O `vendor/gpui` é o gpui 0.2.2 com uma correção para um pânico no truncamento de texto.
 - **Árabe** é moldado (formas de apresentação) e reordenado pelo algoritmo bidi do Unicode antes de chegar ao
