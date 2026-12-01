@@ -81,6 +81,8 @@ precisa de Python, Qt nem FFmpeg instalados.
 - **Linha de comando** (`whisperdesk-cli`) para transcrever em scripts e em lote.
 - **Histórico** pesquisável pelo nome e pelo texto das transcrições (sem diferenciar maiúsculas nem acentos); ao abrir um resultado, a busca já fica marcada na transcrição.
 - **Desfazer e refazer** (Ctrl+Z / Ctrl+Y) as edições da transcrição: texto, sugestões aceitas ou recusadas e falantes.
+- **Ajuste na primeira execução**: o app olha a placa NVIDIA (e a memória dela) ou o processador e a RAM e recomenda
+  o modelo que roda bem ali; com placa NVIDIA, já oferece baixar o pacote CUDA.
 - **Copiar diagnóstico** (menu ⋯): versão, sistema, GPU, modelos e o fim do log para colar num relato de problema, sem nomes de arquivo nem texto transcrito.
 - **Aviso de nova versão**: uma vez por dia o app consulta o último release no GitHub e, se houver versão nova,
   oferece abrir a página de download. Dá para desligar ou verificar na hora pelo menu "⋯".

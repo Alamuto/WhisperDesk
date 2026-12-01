@@ -563,6 +563,64 @@ impl MainWindow {
         self.open_dialog(d, cx);
     }
 
+    /// Primeira execução: recomenda modelo e precisão para o hardware. Só abre o diálogo quando a
+    /// recomendação muda algo em relação ao padrão; devolve se abriu.
+    fn offer_hw_setup(&mut self, cx: &mut Cx) -> bool {
+        use crate::app_core::hardware;
+        let hw = hardware::detect();
+        let rec = hardware::recommend(&hw);
+        log::info!(target: "whisperdesk", "Primeira execução: {hw:?} -> {rec:?}");
+        if self.config.model == rec.model && self.config.compute == rec.compute {
+            app_config::set_value("hw_setup_done", json!(true));
+            return false;
+        }
+        let pack = rec.device == "cuda" && gpu_pack_needed();
+        let size = crate::gpu_pack::download_size_mb();
+        let mut text = match &hw.gpu {
+            Some((name, vram)) if rec.device == "cuda" => {
+                tr!("hw_setup_gpu", gpu = name, vram = format!("{:.0}", vram / 1024.0), model = rec.model)
+            }
+            _ => {
+                let cpu = match hw.ram_gb {
+                    Some(g) => tr!("hw_setup_cpu_desc_ram", cores = hw.physical_cores, ram = format!("{g:.0}")),
+                    None => tr!("hw_setup_cpu_desc", cores = hw.physical_cores),
+                };
+                tr!("hw_setup_cpu", cpu = cpu, model = rec.model)
+            }
+        };
+        if pack {
+            text.push(' ');
+            text.push_str(&tr!("hw_setup_pack", size = size));
+        }
+        let apply = act(move |this, _w, cx| {
+            app_config::set_value("hw_setup_done", json!(true));
+            app_config::set_value("model_size", json!(rec.model));
+            app_config::set_value("compute_type", json!(rec.compute));
+            app_config::set_value("device", json!(rec.device));
+            this.config.model = rec.model.into();
+            this.config.compute = rec.compute.into();
+            if rec.device == "cpu" || this.config.cuda {
+                this.config.device = rec.device.into();
+            }
+            this.config.on_model_changed();
+            if pack && !this.gpu_task.is_running() {
+                app_config::set_value("gpu_pack_declined", json!(false));
+                this.gpu_dl = Some((0, size));
+                this.gpu_task.start();
+            }
+            this.log.append(&tr!("hw_setup_applied", model = rec.model));
+            cx.notify();
+        });
+        let keep = act(|_this, _w, _cx| app_config::set_value("hw_setup_done", json!(true)));
+        let apply_label = if pack { tr("hw_setup_apply_pack") } else { tr("hw_setup_apply") };
+        let d = Dialog::new(&tr("hw_setup_title"), &text, DlgIcon::Question)
+            .info(&tr("hw_setup_info"))
+            .button(&apply_label, DlgRole::Accept, true, Some(apply))
+            .button(&tr("hw_setup_keep"), DlgRole::Reject, false, Some(keep));
+        self.open_dialog(d, cx);
+        true
+    }
+
     fn on_gpu_msg(&mut self, m: GpuMsg, cx: &mut Cx) {
         match m {
             GpuMsg::Progress(d, tot) => self.gpu_dl = Some((d, tot)),
@@ -1612,7 +1670,9 @@ impl MainWindow {
             match w {
                 Later::Startup => self.startup_tasks(cx),
                 Later::MaybeOfferGpu => {
-                    if gpu_pack_needed() && !app_config::get_bool("gpu_pack_declined", false) {
+                    if app_config::is_fresh() && !app_config::get_bool("hw_setup_done", false) && self.offer_hw_setup(cx) {
+                        // a recomendação já fala do pacote GPU, se for o caso
+                    } else if gpu_pack_needed() && !app_config::get_bool("gpu_pack_declined", false) {
                         self.offer_gpu_pack(false, cx);
                     }
                 }

@@ -35,10 +35,12 @@ pub fn defaults() -> Config {
 struct State {
     cache: Option<Config>,
     migrated: bool,
+    /// não havia configuração salva quando o app abriu (nem desta versão, nem da Python)
+    fresh: bool,
 }
 
 static LOCK: Lazy<ReentrantMutex<RefCell<State>>> =
-    Lazy::new(|| ReentrantMutex::new(RefCell::new(State { cache: None, migrated: false })));
+    Lazy::new(|| ReentrantMutex::new(RefCell::new(State { cache: None, migrated: false, fresh: false })));
 
 fn path() -> std::path::PathBuf {
     let g = LOCK.lock();
@@ -46,8 +48,15 @@ fn path() -> std::path::PathBuf {
     if !st.migrated {
         st.migrated = true;
         paths::migrate_legacy();
+        st.fresh = !paths::config_path().is_file();
     }
     paths::config_path()
+}
+
+/// Primeira execução neste computador: não havia `config.json` antes deste processo gravar um.
+pub fn is_fresh() -> bool {
+    path();
+    LOCK.lock().borrow().fresh
 }
 
 fn write(data: &Config) {

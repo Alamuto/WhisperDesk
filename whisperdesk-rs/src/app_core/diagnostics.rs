@@ -132,7 +132,7 @@ fn windows_name(product: &str, build: &str) -> String {
     }
 }
 
-fn cpu_name() -> String {
+pub(crate) fn cpu_name() -> String {
     #[cfg(windows)]
     {
         reg_string(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString").unwrap_or_else(|| "?".into())
@@ -143,7 +143,7 @@ fn cpu_name() -> String {
     }
 }
 
-fn ram_gb() -> Option<f64> {
+pub(crate) fn ram_gb() -> Option<f64> {
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
